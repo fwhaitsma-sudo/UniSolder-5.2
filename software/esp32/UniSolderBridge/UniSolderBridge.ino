@@ -17,6 +17,8 @@
 #include <fcntl.h>
 #include <atomic>
 #include <esp_timer.h>
+#include <esp_system.h>
+#include <esp_attr.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
 #include <WebServer.h>
@@ -92,7 +94,7 @@ static void drainStation() {
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
 // A paired, PIN-unlocked phone authorizes one exact file for 3 minutes.
-static const char bridgeVersion[] = "US52C-OTA-1.3a";
+static const char bridgeVersion[] = "US52C-OTA-1.3b";
 static uint8_t expectedHash[32];
 static bool armed=false, writing=false, installed=false;
 static uint32_t armedAt=0, rebootAt=0;
@@ -229,30 +231,55 @@ static void revokeSession() {
 static int tlsRandom(void*,unsigned char *p,size_t n) {
   esp_fill_random(p,n); return 0;
 }
+// Retain only public diagnostic state in RTC RAM, never credentials.
+static RTC_NOINIT_ATTR volatile uint32_t retainedMagic;
+static RTC_NOINIT_ATTR volatile uint32_t retainedCode;
+static RTC_NOINIT_ATTR volatile uint32_t retainedIO;
+static uint8_t bootTag;
+static std::atomic<uint32_t> tlsReport(0);
+static std::atomic<uint32_t> tlsIO(0);
+static void reportStage(char stage, int code=0) {
+  uint32_t v=(uint32_t(stage)<<16) | (uint32_t(code<0?-code:code)&65535);
+  retainedCode=v;
+  tlsReport.store(v);
+}
+static void reportBoot() {
+  bootTag=(uint8_t)esp_random();
+  if(esp_reset_reason()!=ESP_RST_POWERON && retainedMagic==0x1352cbbb &&
+     (retainedCode>>16)>='A' && (retainedCode>>16)<='Z') {
+    tlsReport.store(retainedCode);
+    tlsIO.store(retainedIO&255);
+  } else {
+    retainedIO=0;
+    reportStage('B');
+  }
+  retainedMagic=0x1352cbbb;
+}
+static void noteTraffic(unsigned bit) {
+  retainedIO=tlsIO.fetch_or(bit)|bit;
+}
 static int tlsTx(void *ctx,const unsigned char *p,size_t n) {
-  int rc=send(*(int*)ctx,p,n,MSG_DONTWAIT);
-  return rc<0 && (errno==EAGAIN || errno==EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_WRITE : rc;
+  int rc=send(*(int*)ctx,p,n,0);
+  if(rc>0)noteTraffic(2);
+  return rc<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR) ? MBEDTLS_ERR_SSL_WANT_WRITE : rc;
 }
 static int tlsRx(void *ctx,unsigned char *p,size_t n) {
-  int rc=recv(*(int*)ctx,p,n,MSG_DONTWAIT);
-  return rc<0 && (errno==EAGAIN || errno==EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_READ : rc;
+  int rc=recv(*(int*)ctx,p,n,0);
+  if(rc>0)noteTraffic(1);
+  return rc<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR) ? MBEDTLS_ERR_SSL_WANT_READ : rc;
 }
 static bool pendingIO(int rc) {
   return rc==MBEDTLS_ERR_SSL_WANT_READ || rc==MBEDTLS_ERR_SSL_WANT_WRITE;
-}
-// Stage and public error number only. Never log the PSK or handshake data.
-static std::atomic<uint32_t> tlsReport(0);
-static void reportStage(char stage, int code=0) {
-  tlsReport.store((uint32_t(stage)<<16) | (uint32_t(code<0?-code:code)&65535));
 }
 static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
   mbedtls_ssl_context ssl;
   mbedtls_ssl_init(&ssl);
   bool ok=false;
+  reportStage('P',ESP.getMaxAllocHeap()/1024);
   int setupResult=mbedtls_ssl_setup(&ssl,config);
   if (setupResult) reportStage('M',setupResult);
   else {
-    reportStage('H');
+    reportStage('H',ESP.getMaxAllocHeap()/1024);
     mbedtls_ssl_set_bio(&ssl,&fd,tlsTx,tlsRx,nullptr);
     uint32_t start=millis();
     while(sessionId.load()==id && millis()-start<18000) {
@@ -262,6 +289,7 @@ static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
       delay(5);
     }
     if(!ok && millis()-start>=18000) reportStage('T',18);
+    else if(!ok && (tlsReport.load()>>16)=='H') reportStage('X');
     char msg[320]; uint8_t input[2]; size_t got=0;
     uint32_t lastInput=millis();
     while(ok && sessionId.load()==id && millis()-lastInput<8000) {
@@ -312,10 +340,12 @@ static void privateWorker(void*) {
     mbedtls_platform_zeroize(g.key,sizeof(g.key));
     if(rc) reportStage('C',rc);
     int server=rc?-1:socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+    if(server<0 && !rc)reportStage('N',errno);
     if(server>=0) {
       sockaddr_in addr={};addr.sin_family=AF_INET;addr.sin_port=htons(8443);
       int yes=1;setsockopt(server,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
       if(!bind(server,(sockaddr*)&addr,sizeof(addr)) && !listen(server,1) && fcntl(server,F_SETFL,O_NONBLOCK)==0) {
+        reportStage('L');
         uint32_t start=millis();
         while(sessionId.load()==g.id && millis()-start<35000) {
           int peer=accept(server,nullptr,nullptr);
@@ -327,7 +357,7 @@ static void privateWorker(void*) {
           if(done)break;
           delay(250);
         }
-      }
+      } else reportStage('N',errno);
       ::close(server);
     }
     mbedtls_ssl_config_free(&cfg);
@@ -336,7 +366,11 @@ static void privateWorker(void*) {
 }
 static void sendGrant(uint8_t *f) {
   revokeSession();
-  if(!grants || pin.length()!=8 || armed || WiFi.status()!=WL_CONNECTED) { f[4]=4;return; }
+  tlsIO.store(0); retainedIO=0;
+  if(!grants || pin.length()!=8 || armed || WiFi.status()!=WL_CONNECTED) {
+    reportStage('D',!grants?1:pin.length()!=8?2:armed?3:4);
+    f[4]=4;return;
+  }
   xQueueReset(samples);xQueueReset(commands);
   Grant g={};g.id=++issued;
   esp_fill_random(g.key,32);
@@ -441,11 +475,12 @@ static void sendNetworkStatus() {
     IPAddress ip = WiFi.localIP();
     for (int i=0;i<4;i++) f[5+i] = ip[i];
   }
-  uint32_t report=tlsReport.load();
-  if(report) snprintf((char*)f+9,23,"%s %c%04X",bridgeVersion,(int)(report>>16),(unsigned)(report&65535));
-  else memcpy(f+9,bridgeVersion,sizeof(bridgeVersion));
   f[32]=authorized();
   if(privateReply) { privateReply=false; sendGrant(f); }
+  uint32_t report=tlsReport.load();
+  snprintf((char*)f+9,23,"%.4s B%02X R%02X %c%04X I%X",bridgeVersion+10,
+    (unsigned)bootTag,(unsigned)esp_reset_reason(),(int)(report>>16),
+    (unsigned)(report&65535),(unsigned)(tlsIO.load()&3));
   f[65] = crc8(f+1);
   SerialBT.write(f,sizeof(f));
   replyPending = false;
@@ -526,6 +561,7 @@ static void handleControl() {
 }
 
 void setup() {
+  reportBoot();
   prefs.begin("bridge", false);
   pin = prefs.getString("pin", DEFAULT_PIN);
   Serial.begin(115200);                                  // USB debug only; unused when installed in the station
