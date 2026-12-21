@@ -11,6 +11,8 @@
 #include "BluetoothSerial.h"
 #include <Preferences.h>
 #include <WiFi.h>
+#include <WebSocketsServer.h>
+#include <atomic>
 #include <esp_timer.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
@@ -49,6 +51,7 @@ static bool replyPending = false, configError = false;
 static unsigned long retryAt = 0;
 static uint8_t rxFrame[66];
 static size_t rxCount = 0;
+static uint32_t sampleSeq=0;
 static unsigned long sampleAt = 0, keepAt = 0, rxAt = 0;
 static bool haveSample = false;
 static float tipTemp = 0, setTemp = 0, duty = 0;
@@ -72,7 +75,7 @@ static void observe(uint8_t b) {
       setTemp = p[3] * 2.0f;
       tipTemp = p[4] * 0.5f + p[5] * 128.0f;
       duty = (p[32] + p[33] * 256) / 128.0f;
-      sampleAt = millis(); haveSample = true;
+      sampleAt = millis(); haveSample = true; ++sampleSeq;
     }
     rxCount = 0;
   } else {
@@ -86,7 +89,7 @@ static void drainStation() {
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
 // A paired, PIN-unlocked phone authorizes one exact file for 3 minutes.
-static const char bridgeVersion[] = "US52C-OTA-1.1";
+static const char bridgeVersion[] = "US52C-OTA-1.2";
 static uint8_t expectedHash[32];
 static bool armed=false, writing=false, installed=false;
 static uint32_t armedAt=0, rebootAt=0;
@@ -196,19 +199,61 @@ static void scanTick() {
   SerialBT.write(f,sizeof(f));
 }
 
+static void formatStatus(char *json) {
+    bool live = haveSample && millis()-sampleAt <= 3000;
+    char data[128] = {};
+    if (live) snprintf(data,sizeof(data),",\"temperature\":%.1f,\"setpoint\":%.1f,\"duty\":%.2f",tipTemp,setTemp,duty);
+
+    snprintf(json,320,"{\"seq\":%lu,\"valid\":%s,\"version\":\"%s\",\"uptime\":%lu,\"bt\":%s,\"rssi\":%d%s}",
+      (unsigned long)sampleSeq,live?"true":"false",bridgeVersion,(unsigned long)(esp_timer_get_time()/1000000),
+      unlocked && SerialBT.hasClient()?"true":"false",(int)WiFi.RSSI(),data);
+}
+
+// Keep socket writes off the Bluetooth/UART loop. A slow connection gets
+// the most recent sample, without building an unbounded queue.
+static QueueHandle_t streamQueue=nullptr;
+static std::atomic<bool> streaming(false);
+static void streamWorker(void *) {
+  static WebSocketsServer ws(81);
+  bool running=false;
+  char message[320];
+  for (;;) {
+    if (!streaming.load()) {
+      if (running) { ws.close(); running=false; }
+      vTaskDelay(pdMS_TO_TICKS(40));
+      continue;
+    }
+    if (!running) { ws.begin(); running=true; }
+    ws.loop();
+    if (xQueueReceive(streamQueue,message,0)==pdTRUE) ws.broadcastTXT(message);
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+static void publishStatus() {
+  if (!streamQueue) return;
+  static uint32_t lastSeq=0, sentAt=0;
+  uint32_t elapsed=millis()-sentAt;
+  if (elapsed<90 || (sampleSeq==lastSeq && elapsed<1000)) return;
+  char message[320]={};
+  formatStatus(message);
+  xQueueOverwrite(streamQueue,message);
+  sentAt=millis();
+  lastSeq=sampleSeq;
+}
+
 static void wifiSetup() {
   otaRoutes();
+  streamQueue=xQueueCreate(1,320);
+  if (streamQueue && xTaskCreate(streamWorker,"ws",6144,nullptr,1,nullptr)!=pdPASS) {
+    vQueueDelete(streamQueue);
+    streamQueue=nullptr;
+  }
   WiFi.persistent(false);
 
   web.on("/api/status", HTTP_GET, []() {
     web.sendHeader("Cache-Control", "no-store");
-    bool live = haveSample && millis()-sampleAt <= 3000;
-    char data[128] = {};
-    if (live) snprintf(data,sizeof(data),",\"temperature\":%.1f,\"setpoint\":%.1f,\"duty\":%.2f",tipTemp,setTemp,duty);
     char json[320];
-    snprintf(json,sizeof(json),"{\"valid\":%s,\"version\":\"%s\",\"uptime\":%lu,\"bt\":%s,\"rssi\":%d%s}",
-      live?"true":"false",bridgeVersion,(unsigned long)(esp_timer_get_time()/1000000),
-      unlocked && SerialBT.hasClient()?"true":"false",(int)WiFi.RSSI(),data);
+    formatStatus(json);
     web.send(200,"application/json",json);
   });
   web.on("/",HTTP_GET,[](){
@@ -245,11 +290,11 @@ footer{flex-wrap:wrap;padding:6px 3px}footer span{white-space:nowrap}#info{borde
 <section><div class="row"><h2>Temperature</h2><small>60 s · °C</small></div>
 <div class="key"><span class="gold">━ Tip</span><span class="blue">┄ Setpoint</span></div><canvas id="heat" aria-label="Tip and setpoint history"></canvas></section>
 <section><div class="row"><h2>Heater duty</h2><small>60 s · %</small></div><canvas id="power" aria-label="Heater duty history"></canvas></section></div>
-<footer><span id="wifi">Wi-Fi —</span><span id="bt">Bluetooth —</span></footer>
+<footer><span id="rate">Connecting…</span></footer><footer><span id="wifi">Wi-Fi —</span><span id="bt">Bluetooth —</span></footer>
 <footer id="info"><span id="fw">ESP32</span><span id="up">Uptime —</span></footer></main>
 <script>
 const el=id=>document.getElementById(id),put=(id,v)=>el(id).textContent=v;
-let points=[],period=250,boot=-1;
+let points=[],boot=-1,lastSeq=-1,arrivals=[],transport='Connecting',lastDraw=0;
 function plot(id,now){
  const c=el(id),w=c.clientWidth,h=c.clientHeight,r=devicePixelRatio||1;
  if(c.width!==Math.round(w*r)||c.height!==Math.round(h*r)){c.width=Math.round(w*r);c.height=Math.round(h*r)}
@@ -274,18 +319,60 @@ function render(d){
  put('temp',ok?d.temperature.toFixed(1)+' °C':'—');put('set',ok?d.setpoint+' °C':'—');
  put('duty',ok?d.duty.toFixed(1)+'%':'—');el('fill').style.width=(ok?Math.min(100,d.duty):0)+'%';
  if(d){
- if(d.uptime<boot)points=[];boot=d.uptime;
+ if(d.uptime<boot){points=[];lastSeq=-1;arrivals=[]}boot=d.uptime;
  put('wifi','Wi-Fi  '+d.rssi+' dBm');put('bt','Bluetooth  '+(d.bt?'connected':'inactive'));
  put('fw',d.version);put('up','Uptime  '+Math.floor(boot/3600)+'h '+Math.floor(boot/60)%60+'m '+boot%60+'s');
  }else{put('wifi','Wi-Fi —');put('bt','Bluetooth —');put('up','Uptime —')}
- if(ok)points.push({...d,t:now,gap});gap=!ok;
- points=points.filter(p=>now-p.t<=60000);plot('heat',now);plot('power',now)
+ if(ok && (d.seq===undefined || d.seq!==lastSeq)){
+   points.push({...d,t:now,gap});arrivals.push(now);lastSeq=d.seq;gap=false
+ }
+ if(!ok)gap=true;
+ if(!started){plot('heat',now);plot('power',now)}
 }
-async function tick(){
- const t=performance.now(),ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),2800);
- try{const res=await fetch('/api/status',{cache:'no-store',signal:ctrl.signal});if(!res.ok)throw Error();
- const d=await res.json();render(d);period=performance.now()-t>230?1000:Math.max(250,period-50)}
- catch(e){render(null);period=1500}finally{clearTimeout(timer);setTimeout(tick,document.hidden?2500:Math.max(60,period-(performance.now()-t)))}
+let started=false,sock=null,attempt=0,lastMessage=0,retry=0,polling=false,lastPoll=-2000;
+function animate(now){
+ if(now-lastDraw>=32){
+  lastDraw=now;
+  while(points.length && now-points[0].t>60000)points.shift();
+  while(arrivals.length && now-arrivals[0]>=5000)arrivals.shift();
+  plot('heat',now);plot('power',now)
+ }
+ requestAnimationFrame(animate)
+}
+function connect(){
+ attempt=performance.now();retry=attempt+10000;
+ let ws;
+ try{ws=new WebSocket('ws://'+location.hostname+':81/')}catch(e){return}
+ sock=ws;
+ ws.onmessage=e=>{
+  if(sock!==ws)return;
+  try{const d=JSON.parse(e.data);lastMessage=performance.now();transport='WebSocket';render(d)}catch(err){ws.close()}
+ };
+ ws.onclose=()=>{if(sock===ws){sock=null;lastMessage=0;gap=true;retry=performance.now()+8000}};
+ ws.onerror=()=>ws.close()
+}
+async function fallback(){
+ polling=true;lastPoll=performance.now();
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),2200);
+ try{
+  const res=await fetch('/api/status',{cache:'no-store',signal:ctrl.signal});
+  if(!res.ok)throw Error();
+  const d=await res.json();
+  if(!lastMessage){transport='HTTP';render(d)}
+ }catch(e){if(!lastMessage){transport='Offline';render(null)}}
+ finally{clearTimeout(timer);polling=false}
+}
+function check(){
+ const now=performance.now();
+ if(sock && now-(lastMessage||attempt)>3200){
+  const old=sock;sock=null;old.close();lastMessage=0;gap=true;retry=now+8000;render(null)
+ }
+ if(!sock && now>=retry)connect();
+ if(!lastMessage && (!sock||now-attempt>1300) && !polling && now-lastPoll>=1000)fallback();
+ put('rate',transport+' · '+(arrivals.length/5).toFixed(1)+' Hz (5 s)')
+}
+function tick(){
+ started=true;requestAnimationFrame(animate);check();setInterval(check,250)
 }
 tick()
 </script></html>)HTML");
@@ -502,6 +589,9 @@ void loop() {
   if (armed && !authorized()) cancelUpload();
   if (installed && millis()-rebootAt>1000) ESP.restart();
   if (!installed) wifiLoop();
+  bool active=webStarted && !armed && !installed && wifiActive();
+  streaming.store(active);
+  if (active) publishStatus();
   digitalWrite(2, (client && unlocked) ? HIGH : LOW);
   delay(1);
 }
