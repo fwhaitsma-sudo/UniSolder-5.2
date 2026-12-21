@@ -257,6 +257,7 @@ class DeviceLink(private val ctx: Context) {
         return bt.scanWifi()
     }
 
+    fun pairViewer(): ByteArray { check(viaBluetooth && bt.connected); return bt.privateGrant(true) }
     fun privateGrant(): ByteArray { check(viaBluetooth); return bt.privateGrant() }
     fun confirmPrivate(t: Int) = viaBluetooth && bt.connected && bt.writeText("#CONFIRM:$t\n")
     fun endPrivate() { if (viaBluetooth) bt.writeText("#ENDPRIVATE\n") }
