@@ -1,14 +1,14 @@
-name: Build ESP32 Bluetooth bridge
+name: Build ESP32 Wi-Fi bridge test
 on:
   workflow_dispatch:
   push:
-    branches: [remote-control]
+    branches: [wifi-integration]
     paths:
       - 'software/esp32/**'
       - '.github/workflows/build-esp32.yaml'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -22,20 +22,16 @@ jobs:
           arduino-cli config add board_manager.additional_urls https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.0.7
-      - name: Compile
+      - name: Compile with placeholder network for size validation
         run: |
-          arduino-cli compile --fqbn esp32:esp32:esp32 --export-binaries software/esp32/UniSolderBridge
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          dir=software/esp32/UniSolderBridge/build/esp32.esp32.esp32
-          tag="esp-$(date -u +%Y%m%d-%H%M)-$(echo $GITHUB_SHA | cut -c1-7)"
-          cp "$dir/UniSolderBridge.ino.merged.bin" "UniSolder-ESP32-bridge-$tag.bin"
-          # builds of other branches than the default one are marked as pre-release
-          pre=""
-          if [ "$GITHUB_REF_NAME" != "${{ github.event.repository.default_branch }}" ]; then pre="--prerelease"; fi
-          gh release create "$tag" "UniSolder-ESP32-bridge-$tag.bin" $pre \
-            --title "ESP32 bridge $tag" \
-            --notes "Flash this single .bin at address 0x0 (for example with https://espressif.github.io/esptool-js/ in Chrome, or esptool.py write_flash 0x0 file.bin)." \
-            --target "$GITHUB_SHA"
+          cd software/esp32/UniSolderBridge
+          sed -i 's/WIFI_ENABLED = false/WIFI_ENABLED = true/;s/WIFI_SSID\[\] = ""/WIFI_SSID[] = "UniSolder-CI"/;s/WIFI_PASSWORD\[\] = ""/WIFI_PASSWORD[] = "test-only-123"/' WifiConfig.h
+          arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app .
+          git restore WifiConfig.h
+      - name: Compile default configuration
+        run: arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app --output-dir out software/esp32/UniSolderBridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniSolder-ESP32-wifi-off
+          path: out/*.merged.bin
+          if-no-files-found: error
