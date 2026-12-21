@@ -16,6 +16,10 @@ android {
         versionName = "1.0"
     }
 
+    packaging {
+        resources.excludes += setOf("META-INF/versions/**/OSGI-INF/MANIFEST.MF", "META-INF/OSGI-INF/MANIFEST.MF")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
