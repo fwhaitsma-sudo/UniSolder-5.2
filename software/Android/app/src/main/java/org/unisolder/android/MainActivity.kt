@@ -642,7 +642,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
     private fun quickWifi(setupOnly: Boolean = false) {
         if(pendingWifi!=null || isFinishing || isDestroyed)return
         if(!setupOnly && !link.connected && ViewerStore.has(this,link.btAddress)){
-            PrivateMonitor(this,link,viewer=true).show()
+            PrivateMonitor(this,link,toolsPage,controlPage,viewer=true){monitorSample}.show()
             return
         }
         if(link.connected && !link.viaBluetooth) {
