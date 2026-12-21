@@ -109,6 +109,12 @@ class DeviceLink(private val ctx: Context) {
     /** True while the station is reached over Bluetooth (no firmware update then). */
     val viaBluetooth: Boolean get() = viaBt
 
+    // Only a completed PIN handshake gets a new identity, even after a rapid reconnect.
+    @Volatile private var authenticatedBridge = ""
+    @Volatile private var btGeneration = 0L
+    fun sessionFor(address:String):Long =
+        if(viaBt && bt.connected && address.isNotEmpty() && authenticatedBridge==address) btGeneration else 0L
+
     private val bt = BtLink()
     private val prefs = Prefs(ctx)
 
@@ -310,6 +316,8 @@ class DeviceLink(private val ctx: Context) {
                 } else if (hid.connected) {
                     bt.close()      // USB showed up in the meantime
                 } else {
+                    authenticatedBridge = addr
+                    btGeneration++
                     viaBt = true
                     feedback.clear()
                     startRx()
