@@ -56,6 +56,7 @@ static bool wifiActive() { return network.enabled && network.ssid[0]; }
 static bool replyPending = false, configError = false;
 static unsigned long retryAt = 0;
 static uint8_t rxFrame[66];
+static uint16_t diagnostic[6]={};
 static size_t rxCount = 0;
 static uint32_t sampleSeq=0;
 static unsigned long sampleAt = 0, keepAt = 0, rxAt = 0;
@@ -81,6 +82,10 @@ static void observe(uint8_t b) {
       setTemp = p[3] * 2.0f;
       tipTemp = p[4] * 0.5f + p[5] * 128.0f;
       duty = (p[32] + p[33] * 256) * (100.0f/65536.0f);
+      // Same raw fields as Android DeviceLink. Keep these aligned with the TLS sample.
+      for(int i=0;i<4;i++)diagnostic[i]=uint16_t(p[6+2*i]) | (uint16_t(p[7+2*i])<<8);
+      diagnostic[4]=p[14]?1:0;
+      diagnostic[5]=uint16_t(p[15]) | (uint16_t(p[16])<<8);
       sampleAt = millis(); haveSample = true; ++sampleSeq;
     }
     rxCount = 0;
@@ -207,8 +212,10 @@ static void scanTick() {
 
 static void formatStatus(char *json, bool control) {
     bool live = haveSample && millis()-sampleAt <= 3000;
-    char data[128] = {};
-    if (live) snprintf(data,sizeof(data),",\"temperature\":%.1f,\"setpoint\":%.1f,\"duty\":%.2f",tipTemp,setTemp,duty);
+    char data[176] = {};
+    if (live) snprintf(data,sizeof(data),",\"temperature\":%.1f,\"setpoint\":%.1f,\"duty\":%.2f,\"diag\":[%u,%u,%u,%u,%u,%u]",tipTemp,setTemp,duty,
+        (unsigned)diagnostic[0],(unsigned)diagnostic[1],(unsigned)diagnostic[2],
+        (unsigned)diagnostic[3],(unsigned)diagnostic[4],(unsigned)diagnostic[5]);
 
     snprintf(json,320,"{\"seq\":%lu,\"valid\":%s,\"version\":\"%s\",\"uptime\":%lu,\"bt\":%s,\"rssi\":%d%s}",
       (unsigned long)sampleSeq,live?"true":"false",bridgeVersion,(unsigned long)(esp_timer_get_time()/1000000),
@@ -552,7 +559,7 @@ static void sendNetworkStatus() {
   if(privateReply) { privateReply=false; sendGrant(f); }
   if(revokeReply && !pairedView)f[31]=0x52;
   revokeReply=false;
-  if(pairedView && !f[31])f[31]=1;
+  const uint8_t viewerStatus=f[31];
   uint32_t report=tlsReport.load();
   static unsigned page=0;
   unsigned detail=(crashStep || crashPC) ? page++ % (crashPC ? 3 : 2) : 0;
@@ -565,6 +572,7 @@ static void sendNetworkStatus() {
   else snprintf((char*)f+9,23,"%.4s B%02X R%02X %c%04X I%X",bridgeVersion+10,
     (unsigned)bootTag,(unsigned)esp_reset_reason(),(int)(report>>16),
     (unsigned)(report&65535),(unsigned)(tlsIO.load()&3));
+  f[31]=viewerStatus;
   f[65] = crc8(f+1);
   SerialBT.write(f,sizeof(f));
   replyPending = false;
