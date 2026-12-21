@@ -95,7 +95,7 @@ static void drainStation() {
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
 // A paired, PIN-unlocked phone authorizes one exact file for 3 minutes.
-static const char bridgeVersion[] = "US52C-OTA-1.3c";
+static const char bridgeVersion[] = "US52C-OTA-1.3d";
 static uint8_t expectedHash[32];
 static bool armed=false, writing=false, installed=false;
 static uint32_t armedAt=0, rebootAt=0;
@@ -290,12 +290,16 @@ static int tlsRx(void *ctx,unsigned char *p,size_t n) {
 static bool pendingIO(int rc) {
   return rc==MBEDTLS_ERR_SSL_WANT_READ || rc==MBEDTLS_ERR_SSL_WANT_WRITE;
 }
+static std::atomic<uint32_t> setupMemory(0);
 static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
   // Single TLS worker owns these objects. Keep context storage outside its call stack.
   static mbedtls_ssl_context ssl;
   mbedtls_ssl_init(&ssl);
   bool ok=false;
-  reportStage('P',ESP.getMaxAllocHeap()/1024);
+  // Two hex bytes: free heap and largest block in KiB before TLS setup.
+  const unsigned largest=ESP.getMaxAllocHeap()/1024;
+  setupMemory.store(((ESP.getFreeHeap()/1024 & 255)<<8) | (largest & 255));
+  reportStage('P',largest);
   int setupResult=mbedtls_ssl_setup(&ssl,config);
   if (setupResult) reportStage('M',setupResult);
   else {
@@ -429,7 +433,7 @@ static void wifiSetup() {
   grants=xQueueCreate(1,sizeof(Grant));
   samples=xQueueCreate(1,320);
   commands=xQueueCreate(1,sizeof(Request));
-  if(!grants || !samples || !commands || xTaskCreate(privateWorker,"private",12288,nullptr,1,nullptr)!=pdPASS) grants=nullptr;
+  if(!grants || !samples || !commands || xTaskCreate(privateWorker,"private",10240,nullptr,1,nullptr)!=pdPASS) grants=nullptr;
 }
 static void wifiLoop() {
   if(!wifiActive()) return;
@@ -501,8 +505,12 @@ static void sendNetworkStatus() {
   uint32_t report=tlsReport.load();
   static unsigned page=0;
   unsigned detail=(crashStep || crashPC) ? page++ % (crashPC ? 3 : 2) : 0;
-  if(detail==1) snprintf((char*)f+9,23,"1.3c B%02X R04 D%06X",(unsigned)bootTag,(unsigned)crashStep);
-  else if(detail==2) snprintf((char*)f+9,23,"1.3c B%02X R04 P%08X",(unsigned)bootTag,(unsigned)crashPC);
+  static bool showMemory=false;
+  if((report>>16)!='M') showMemory=false;
+  if(!detail && (report>>16)=='M' && (showMemory=!showMemory))
+    snprintf((char*)f+9,23,"1.3d B%02X R%02X F%04X",(unsigned)bootTag,(unsigned)esp_reset_reason(),(unsigned)setupMemory.load());
+  else if(detail==1) snprintf((char*)f+9,23,"1.3d B%02X R04 D%06X",(unsigned)bootTag,(unsigned)crashStep);
+  else if(detail==2) snprintf((char*)f+9,23,"1.3d B%02X R04 P%08X",(unsigned)bootTag,(unsigned)crashPC);
   else snprintf((char*)f+9,23,"%.4s B%02X R%02X %c%04X I%X",bridgeVersion+10,
     (unsigned)bootTag,(unsigned)esp_reset_reason(),(int)(report>>16),
     (unsigned)(report&65535),(unsigned)(tlsIO.load()&3));
@@ -589,10 +597,10 @@ void setup() {
   reportBoot();
   prefs.begin("bridge", false);
   pin = prefs.getString("pin", DEFAULT_PIN);
-  Serial.begin(115200);                                  // USB debug only; unused when installed in the station
   Serial2.setRxBufferSize(1024);
   Serial2.begin(115200, SERIAL_8N1, 16, 17);
-  SerialBT.begin(BT_NAME);
+  // SPP uses Classic only. Release unused BLE controller memory before Wi-Fi starts.
+  SerialBT.begin(BT_NAME, false, true);
   wifiSetup();
   if (prefs.getBytesLength("wifi") == sizeof(network)) {
     prefs.getBytes("wifi",&network,sizeof(network));
