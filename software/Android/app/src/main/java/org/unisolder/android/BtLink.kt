@@ -240,6 +240,15 @@ class BtLink {
         }
     }
 
+    fun privateGrant(): ByteArray {
+        check(connected && !otaActive())
+        wifiReplies.clear()
+        check(writeText("#PRIVATE\n"))
+        val p = wifiReplies.poll(4,TimeUnit.SECONDS) ?: error("No bridge reply")
+        check(p[3].toInt()==3 && p.sliceArray(32..63).any { it.toInt()!=0 })
+        return p
+    }
+
     fun wifiRequest(command: String): String {
         val session = socket
         val started = android.os.SystemClock.elapsedRealtime()
