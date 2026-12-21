@@ -1,10 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Same yellow as the launcher icon (#FFC107) instead of the system accent colour -->
-    <style name="AppTheme" parent="android:Theme.DeviceDefault.NoActionBar">
-        <item name="android:colorAccent">#FFC107</item>
-        <item name="android:colorControlActivated">#FFC107</item>
-        <item name="android:colorControlHighlight">#33FFC107</item>
-        <item name="android:textColorHighlight">#66FFC107</item>
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#FFB454</item>
+        <item name="android:colorControlActivated">#67D8BD</item>
+        <item name="android:colorControlHighlight">#3367D8BD</item>
+        <item name="android:textColorHighlight">#6682C7FF</item>
+        <item name="android:windowBackground">#090B0E</item>
+        <item name="android:colorBackground">#090B0E</item>
+        <item name="android:statusBarColor">#090B0E</item>
+        <item name="android:navigationBarColor">#090B0E</item>
+        <item name="android:colorPrimary">#13171C</item>
+        <item name="android:colorButtonNormal">#202831</item>
+        <item name="android:textColorSecondary">#AAB4C0</item>
+        <item name="android:buttonStyle">@style/MonitorButton</item>
+    </style>
+    <style name="MonitorButton" parent="android:Widget.Material.Button">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:background">@drawable/monitor_button</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:paddingLeft">10dp</item>
+        <item name="android:paddingRight">10dp</item>
+        <item name="android:stateListAnimator">@null</item>
     </style>
 </resources>
