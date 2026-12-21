@@ -26,7 +26,11 @@ class BtLink {
     @Volatile
     private var lastRx = 0L
 
-    val connected: Boolean get() = alive && System.currentTimeMillis() - lastRx < SILENCE_MS
+    // The bridge's synchronous HTTP upload temporarily stops UART forwarding.
+    @Volatile private var otaUntil = 0L
+    private fun otaActive() = android.os.SystemClock.elapsedRealtime() < otaUntil
+    private fun silent() = android.os.SystemClock.elapsedRealtime() - lastRx >= SILENCE_MS
+    val connected: Boolean get() = alive && (otaActive() || !silent())
 
     /** Returns null when connected, otherwise the reason. Blocks for a few seconds. */
     @SuppressLint("MissingPermission")
@@ -69,12 +73,13 @@ class BtLink {
             "LOCK" -> { close(s); return "locked after wrong PINs, try again in a minute" }
             else -> { close(s); return "the bridge did not answer (flash the new ESP32 file)" }
         }
+        otaUntil = 0L
         socket = s
         out = s.outputStream
         frames.clear()
-        lastRx = System.currentTimeMillis()
+        lastRx = android.os.SystemClock.elapsedRealtime()
         alive = true
-        val t = Thread { readLoop(input) }
+        val t = Thread { readLoop(input, s) }
         t.isDaemon = true
         t.start()
         return null
@@ -104,18 +109,18 @@ class BtLink {
         return null
     }
 
-    private fun readLoop(input: InputStream) {
+    private fun readLoop(input: InputStream, owner: BluetoothSocket) {
         val acc = ByteArray(1024)
         var n = 0
         val tmp = ByteArray(256)
         try {
-            while (alive) {
+            while (alive && socket === owner) {
                 val r = input.read(tmp)
-                if (r < 0) break
+                if (r < 0 || socket !== owner) break
                 if (n + r > acc.size) n = 0     // garbage, start over
                 System.arraycopy(tmp, 0, acc, n, r)
                 n += r
-                lastRx = System.currentTimeMillis()
+                lastRx = android.os.SystemClock.elapsedRealtime()
                 var i = 0
                 while (true) {
                     while (i < n && acc[i] != START) i++
@@ -139,10 +144,15 @@ class BtLink {
             }
         } catch (e: Exception) {
         }
-        alive = false
+        if (socket === owner) {
+            if (otaActive()) AppLog.warn("OTA: Bluetooth socket closed during authorization or bridge restart")
+            alive = false
+            otaUntil = 0L
+        }
     }
 
     fun close() {
+        otaUntil = 0L
         alive = false
         try {
             socket?.close()
@@ -157,6 +167,8 @@ class BtLink {
     fun write(data: ByteArray): Boolean {
         val o = out ?: return false
         if (!alive) return false
+        // Avoid queuing stale commands while the bridge is occupied with the upload.
+        if (otaActive() && silent()) return false
         val f = ByteArray(FRAME)
         f[0] = START
         System.arraycopy(data, 0, f, 1, 64)
@@ -229,6 +241,8 @@ class BtLink {
     }
 
     fun wifiRequest(command: String): String {
+        val session = socket
+        val started = android.os.SystemClock.elapsedRealtime()
         wifiReplies.clear()
         if (!connected || !writeText("#WIFI:" + command + "\n")) return "Bluetooth disconnected"
         val p = wifiReplies.poll(4, TimeUnit.SECONDS) ?: return "No reply. Check the ESP32 firmware and refresh."
@@ -236,8 +250,11 @@ class BtLink {
         val prefix = if (version.isEmpty()) "" else "Bridge $version\n"
         if (command.startsWith("OTA:")) {
             if (p[31].toInt() != 1) return "Update not authorized. Check Wi-Fi and firmware."
+            if (session == null || socket !== session || !alive) return "Bluetooth disconnected"
+            otaUntil = started + 180_000L
+            AppLog.info("OTA: Bluetooth inactivity timeout suspended for up to 180 seconds")
             val ip = (4..7).joinToString(".") { (p[it].toInt() and 255).toString() }
-            return prefix + "Open http://$ip/update within 3 minutes and upload the same file. Keep Bluetooth connected."
+            return prefix + "Bluetooth OTA mode active. Keep this app open. On a PC, open http://$ip/update and finish uploading the same file within 3 minutes."
         }
         return prefix + when (p[3].toInt()) {
             0 -> "No network saved"
