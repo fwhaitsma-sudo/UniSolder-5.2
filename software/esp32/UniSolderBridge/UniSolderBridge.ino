@@ -13,7 +13,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
-#include "WifiConfig.h"
+
 
 static const char *BT_NAME = "UniSolder";
 static const char *DEFAULT_PIN = "0000";   // used until the PIN is changed from the app; flashing the full file again resets it
@@ -32,7 +32,7 @@ static int tries = 0;
 static bool locked = false;
 static int frameLeft = 0;
 static bool inCtrl = false;
-static char ctrl[24];
+static char ctrl[224];
 static int ctrlLen = 0;
 static unsigned long lastByte = 0;
 static unsigned long lockStart = 0;
@@ -40,7 +40,10 @@ static unsigned long lockStart = 0;
 // Read-only observer of station frames. Never forwards HTTP commands to UART.
 static WebServer web(80);
 static bool webStarted = false, mdnsStarted = false;
-static bool wifiActive() { return WIFI_ENABLED && WIFI_SSID[0]; }
+static struct { char ssid[33]; char key[64]; uint8_t enabled; } network = {};
+static bool wifiActive() { return network.enabled && network.ssid[0]; }
+static bool replyPending = false, configError = false;
+static unsigned long retryAt = 0;
 static uint8_t rxFrame[66];
 static size_t rxCount = 0;
 static unsigned long sampleAt = 0, keepAt = 0, rxAt = 0;
@@ -80,11 +83,8 @@ static void drainStation() {
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
 static void wifiSetup() {
-  if (!WIFI_ENABLED || !WIFI_SSID[0]) return;
   WiFi.persistent(false);
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
   web.on("/api/status", HTTP_GET, []() {
     web.sendHeader("Cache-Control", "no-store");
     if (!haveSample || millis() - sampleAt > 3000) {
@@ -99,14 +99,73 @@ static void wifiSetup() {
   });
 }
 static void wifiLoop() {
-  if (!WIFI_ENABLED || !WIFI_SSID[0]) return;
+  if (!wifiActive()) return;
   if (WiFi.status() != WL_CONNECTED) {
+    if (millis() - retryAt >= 30000) { retryAt = millis(); WiFi.reconnect(); }
     if (webStarted) { web.stop(); webStarted = false; }
     if (mdnsStarted) { MDNS.end(); mdnsStarted = false; }
     return;
   }
   if (!webStarted) { web.begin(); webStarted = true; mdnsStarted = MDNS.begin("unisolder"); if (mdnsStarted) MDNS.addService("http", "tcp", 80); }
   web.handleClient();
+}
+
+static void applyNetwork() {
+  if (webStarted) { web.stop(); webStarted = false; }
+  if (mdnsStarted) { MDNS.end(); mdnsStarted = false; }
+  if (WiFi.getMode() != WIFI_OFF) WiFi.disconnect(true);
+  if (!wifiActive()) return;
+  retryAt = millis();
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(network.ssid, network.key);
+}
+
+static bool decodeHex(const char *src, char *out, size_t minLen, size_t maxLen) {
+  size_t n = strlen(src);
+  if (n % 2 || n < minLen*2 || n > maxLen*2) return false;
+  const char *digits = "0123456789abcdef";
+  for (size_t i=0; i<n; i+=2) {
+    const char *a = strchr(digits,src[i]), *b = strchr(digits,src[i+1]);
+    if (!a || !b) return false;
+    out[i/2] = (a-digits)*16 + (b-digits);
+    if (!out[i/2]) return false;
+  }
+  out[n/2] = 0;
+  return true;
+}
+
+static bool configureNetwork(char *arg) {
+  if (!strcmp(arg,"STATUS")) return true;
+  auto next = network;
+  if (!strcmp(arg,"OFF")) next.enabled = 0;
+  else if (!strcmp(arg,"ON") && next.ssid[0]) next.enabled = 1;
+  else if (!strcmp(arg,"FORGET")) next = {};
+  else if (!strncmp(arg,"SET:",4)) {
+    char *sep = strchr(arg+4, ':');
+    if (!sep) return false;
+    *sep = 0;
+    next = {};
+    if (!decodeHex(arg+4,next.ssid,1,32) || !decodeHex(sep+1,next.key,8,63)) return false;
+    next.enabled = 1;
+  } else return false;
+  if (prefs.putBytes("wifi", &next, sizeof(next)) != sizeof(next)) return false;
+  network = next;
+  applyNetwork();
+  return true;
+}
+
+static void sendNetworkStatus() {
+  uint8_t f[66] = {0x7e,0xfe,'W','F'};
+  bool online = wifiActive() && WiFi.status() == WL_CONNECTED;
+  f[4] = configError ? 4 : !network.ssid[0] ? 0 : !wifiActive() ? 1 : online ? 3 : 2;
+  if (online) {
+    IPAddress ip = WiFi.localIP();
+    for (int i=0;i<4;i++) f[5+i] = ip[i];
+  }
+  f[65] = crc8(f+1);
+  SerialBT.write(f,sizeof(f));
+  replyPending = false;
 }
 
 static void checkLine() {
@@ -139,6 +198,12 @@ static void checkLine() {
 static void handleControl() {
   ctrl[ctrlLen] = 0;
   ctrlLen = 0;
+  if (!strncmp(ctrl,"WIFI:",5)) {
+    configError = !configureNetwork(ctrl+5);
+    memset(ctrl,0,sizeof(ctrl));
+    replyPending = true;
+    return;
+  }
   if (strncmp(ctrl, "SETPIN:", 7) == 0) {
     const char *p = ctrl + 7;
     int n = strlen(p);
@@ -162,6 +227,11 @@ void setup() {
   Serial2.begin(115200, SERIAL_8N1, 16, 17);
   SerialBT.begin(BT_NAME);
   wifiSetup();
+  if (prefs.getBytesLength("wifi") == sizeof(network)) {
+    prefs.getBytes("wifi",&network,sizeof(network));
+    network.ssid[32] = network.key[63] = 0;
+    applyNetwork();
+  }
   pinMode(2, OUTPUT);                                    // on-board LED: on while a phone is connected and unlocked
 }
 
@@ -169,6 +239,7 @@ void loop() {
   bool client = SerialBT.hasClient();
   if (client != hadClient) {                             // a phone connected or left: lock again, drop old bytes
     hadClient = client;
+    replyPending = false;
     unlocked = false;
     lineLen = 0;
     frameLeft = 0;
@@ -201,12 +272,12 @@ void loop() {
       else if (b == 0x7E) { Serial2.write((uint8_t)b); frameLeft = 65; }
       else if (b == '#') { inCtrl = true; ctrlLen = 0; }
     }
-    if ((frameLeft > 0 || inCtrl) && millis() - lastByte > 200) { frameLeft = 0; inCtrl = false; }   // cut-off frame
+    if ((frameLeft > 0 || inCtrl) && millis() - lastByte > 1500) { frameLeft = 0; inCtrl = false; }   // cut-off frame
     int n = Serial2.available();
     if (n > 0) {
       if (n > (int)sizeof(buf)) n = sizeof(buf);
       n = Serial2.readBytes(buf, n);
-      if (wifiActive()) for (int i = 0; i < n; ++i) observe(buf[i]);
+      for (int i = 0; i < n; ++i) observe(buf[i]);
       SerialBT.write(buf, n);
     }
   }
@@ -216,6 +287,7 @@ void loop() {
     Serial2.write(noop, sizeof(noop));
     keepAt = millis();
   }
+  if (replyPending && unlocked && (!rxCount || millis()-rxAt > 200)) sendNetworkStatus();
   wifiLoop();
   digitalWrite(2, (client && unlocked) ? HIGH : LOW);
   delay(1);
