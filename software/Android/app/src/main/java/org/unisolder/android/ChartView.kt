@@ -12,9 +12,11 @@ import android.view.View
  * the same axis with 100% at the top. The heater resistance has its own axis in ohm on the right side, scaled automatically
  * so that its trace stays in the quiet band between a quarter and half of the height, away from the other traces.
  */
-class ChartView(ctx: Context) : View(ctx) {
-    class Series(val name: String, val color: Int, var visible: Boolean, val rightAxis: Boolean = false) {
-        val data = FloatArray(CAPACITY)
+class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
+    private val capacity = if (timed) 900 else CAPACITY
+    private val stamps = LongArray(capacity)
+    inner class Series(val name: String, val color: Int, var visible: Boolean, val rightAxis: Boolean = false) {
+        val data = FloatArray(capacity)
     }
 
     val series = listOf(
@@ -62,10 +64,12 @@ class ChartView(ctx: Context) : View(ctx) {
     }
 
     /** Adds one sample: values in the order of [series]. */
-    fun add(values: FloatArray) {
+    fun add(values: FloatArray, at: Long = 0L) {
+        stamps[head] = at
         for (i in series.indices) series[i].data[head] = values[i]
-        head = (head + 1) % CAPACITY
-        if (count < CAPACITY) count++
+        head = (head + 1) % capacity
+        if (count < capacity) count++
+        if (timed) while (count > 0 && at - stamps[(head - count + capacity) % capacity] > 60000L) count--
         invalidate()
     }
 
@@ -86,7 +90,7 @@ class ChartView(ctx: Context) : View(ctx) {
         val v = FloatArray(count - from)
         var n = 0
         for (i in from until count) {
-            val x = d[(oldest + i) % CAPACITY]
+            val x = d[(oldest + i) % capacity]
             if (!x.isNaN() && x > MIN_OHM && x < MAX_OHM) v[n++] = x
         }
         if (n < 3) return
@@ -107,16 +111,23 @@ class ChartView(ctx: Context) : View(ctx) {
 
     override fun onDraw(canvas: Canvas) {
         val showOhm = ohm.visible && count >= 2
-        val oldest = (head - count + CAPACITY) % CAPACITY
+        val oldest = (head - count + capacity) % capacity
         if (showOhm) updateOhmAxis(oldest)
         val left = 36f * density
         val right = width - (if (ohm.visible) 36f else 6f) * density
         val top = 6f * density
-        val bottom = height - 6f * density
+        val bottom = height - (if (timed) 24f else 6f) * density
         val w = right - left
         val h = bottom - top
         if (w <= 0f || h <= 0f) return
 
+        val end = stamps[(head + capacity - 1) % capacity]
+        if (timed) {
+            textPaint.textAlign = Paint.Align.CENTER
+            for (i in 0..4) canvas.drawText(if (i == 4) "now" else ((i-4)*15).toString(),
+                left + w*i/4f, bottom + 18f*density, textPaint)
+            textPaint.textAlign = Paint.Align.LEFT
+        }
         for (v in 0..500 step 100) {
             val y = bottom - v / 500f * h
             canvas.drawLine(left, y, right, y, gridPaint)
@@ -146,9 +157,12 @@ class ChartView(ctx: Context) : View(ctx) {
             path.reset()
             var pen = false
             for (i in 0 until count) {
-                val raw = s.data[(oldest + i) % CAPACITY]
+                val raw = s.data[(oldest + i) % capacity]
                 if (raw.isNaN()) { pen = false; continue }      // no valid reading (tip removed): gap in the trace
-                val x = left + (CAPACITY - count + i) / (CAPACITY - 1f) * w
+                val index = (oldest + i) % capacity
+                if (timed && i > 0 && stamps[index] - stamps[(index+capacity-1)%capacity] > 500L) pen = false
+                val x = if (timed) right - (end-stamps[index])/60000f*w
+                    else left + (capacity - count + i) / (capacity - 1f) * w
                 val y: Float
                 if (s.rightAxis) {
                     // no reading (heater off) leaves a gap in the trace
