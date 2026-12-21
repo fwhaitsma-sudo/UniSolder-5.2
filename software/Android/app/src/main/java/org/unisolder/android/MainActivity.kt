@@ -602,6 +602,9 @@ class MainActivity : Activity(), DeviceLink.Listener {
                 setOnClickListener { runAction() }
             })
         }
+        action("Private Wi-Fi dashboard") {
+            PrivateMonitor(this,link).show()
+        }
         action("Scan networks") {
             state.text = "Scanning on ESP32…"
             for (i in 0 until box.childCount) box.getChildAt(i).isEnabled = false
@@ -647,7 +650,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
                 .setPositiveButton("Forget") { _, _ -> request("FORGET") }.setNegativeButton("Cancel", null).show()
         }
         AlertDialog.Builder(this).setTitle("Wi-Fi setup")
-            .setMessage("Use a trusted LAN. Anyone on the network can read station telemetry.")
+            .setMessage("Private dashboard requires bridge 1.3, an 8-digit PIN and Bluetooth. Older firmware exposes telemetry on the LAN.")
             .setView(android.widget.ScrollView(this).apply { addView(box) })
             .setNegativeButton("Close", null).show()
         request("STATUS")
