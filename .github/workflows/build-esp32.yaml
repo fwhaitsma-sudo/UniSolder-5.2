@@ -22,16 +22,10 @@ jobs:
           arduino-cli config add board_manager.additional_urls https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.0.7
-      - name: Compile with placeholder network for size validation
-        run: |
-          cd software/esp32/UniSolderBridge
-          sed -i 's/WIFI_ENABLED = false/WIFI_ENABLED = true/;s/WIFI_SSID\[\] = ""/WIFI_SSID[] = "UniSolder-CI"/;s/WIFI_PASSWORD\[\] = ""/WIFI_PASSWORD[] = "test-only-123"/' WifiConfig.h
-          arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app .
-          git restore WifiConfig.h
-      - name: Compile default configuration
-        run: arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app --output-dir out software/esp32/UniSolderBridge
+      - name: Compile bridge with two OTA slots
+        run: arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir out software/esp32/UniSolderBridge
       - uses: actions/upload-artifact@v4
         with:
-          name: UniSolder-ESP32-wifi-off
+          name: UniSolder-ESP32-wifi-setup
           path: out/*.merged.bin
           if-no-files-found: error
