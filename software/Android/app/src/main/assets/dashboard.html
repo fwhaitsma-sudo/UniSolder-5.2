@@ -69,7 +69,7 @@ function render(d){
  if(!ok)gap=true;
  if(!started){plot('heat',now);plot('power',now)}
 }
-let started=false,lastDraw=0;
+let started=false;
 function animate(now){
  if(now-lastDraw>=32){
   lastDraw=now;
