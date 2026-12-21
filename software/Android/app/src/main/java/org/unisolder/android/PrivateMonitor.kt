@@ -4,37 +4,227 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.os.SystemClock
 import android.widget.*
-import android.webkit.WebView
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.view.Gravity
+import java.util.Locale
 import java.net.Socket
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicInteger
 import org.bouncycastle.tls.*
 import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto
 
-internal class PrivateMonitor(private val a: Activity, private val link: DeviceLink) {
+internal class PrivateMonitor(private val a: Activity, private val link: DeviceLink,
+    private val tools: ToolsPage? = null,
+    private val controls: ControlPage? = null,
+    private val sample: () -> Triple<Long, Sample, Boolean>? = { null }) {
     private val socket = Socket()
     private val target = AtomicInteger()
     @Volatile private var closed = false
     @Volatile private var requestedAt = 0L
     private val state = TextView(a)
-    private val view = WebView(a)
+    private val chart = ChartView(a, true)
     private val change = Button(a)
     private var last = 0L
 
-    @android.annotation.SuppressLint("SetJavaScriptEnabled")
-    fun show() {
-        view.settings.apply {
-            blockNetworkLoads = true
-            allowFileAccess = false
-            allowContentAccess = false
-            javaScriptEnabled = true
+    private val amber = Color.rgb(255,180,84)
+    private val mint = Color.rgb(103,216,189)
+    private val muted = Color.rgb(171,181,194)
+    private val bg = Color.rgb(9,11,14)
+    private fun dp(n:Int) = (n*a.resources.displayMetrics.density).toInt()
+    private fun pill(c:Int) = GradientDrawable().apply {
+        setColor(c)
+        cornerRadius=dp(16).toFloat()
+    }
+    private fun label(t:String, size:Int, colour:Int) = TextView(a).apply {
+        text=t
+        textSize=size.toFloat()
+        setTextColor(colour)
+        gravity=Gravity.CENTER_VERTICAL
+    }
+    private val actual=label("—",48,amber)
+    private val setText=label("Set  —",18,Color.WHITE)
+    private val power=label("Heater  —",18,mint)
+    private val status=label("Connecting…",14,mint)
+    private val info=label("",13,muted)
+    private val bar=ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal)
+    private var paused=false
+    private var large=false
+    private var refAdc=Float.NaN
+    private var refWs=Float.NaN
+    private var previous=0L
+    private var gaps=0
+    private var worst=0L
+    private var seq=-1L
+    private val arrivals=java.util.ArrayDeque<Long>()
+    private fun message(t:String) {
+        state.text=t
+        state.visibility=if(t.isBlank()) View.GONE else View.VISIBLE
+    }
+    private fun offline(reason:String) {
+        change.isEnabled=false
+        last=0L
+        status.text="Offline"
+        status.setTextColor(amber)
+        actual.text="—"
+        setText.text="Set  —"
+        power.text="Heater  —"
+        bar.progress=0
+        chart.notice="No data"
+        message(reason)
+    }
+    private val watchdog=object:Runnable {
+        override fun run() {
+            if(closed)return
+            if(last!=0L && SystemClock.elapsedRealtime()-last>=1200) offline("Waiting for fresh data…")
+            status.postDelayed(this,250)
         }
-        val html = a.assets.open("dashboard.html").bufferedReader().use { it.readText() }
-        view.loadDataWithBaseURL(null,html,"text/html","UTF-8",null)
-        state.text = "Connecting over TLS…"
-        state.setPadding(24,12,24,12)
-        change.text = "Change setpoint"
-        change.isEnabled = false
+    }
+    private fun render(d:org.json.JSONObject, now:Long, note:String) {
+        if(!d.optBoolean("valid")) { offline("Waiting for station data…"); return }
+        val id=d.optLong("seq",-1)
+        if(id>=0 && id==seq)return
+        seq=id
+        val interval=if(previous==0L)0L else now-previous
+        previous=now
+        if(interval>500)gaps++
+        worst=maxOf(worst,interval)
+        arrivals.addLast(now)
+        while(arrivals.isNotEmpty() && now-arrivals.first>5000)arrivals.removeFirst()
+        val hz=if(arrivals.size<2)0.0 else (arrivals.size-1)*1000.0/maxOf(1L,now-arrivals.first)
+        val aux=sample()?.takeIf { SystemClock.elapsedRealtime()-it.first in 0L..500L }
+        val temp=d.getDouble("temperature").toFloat()
+        val set=d.getDouble("setpoint").toFloat()
+        val duty=d.getDouble("duty").toFloat().coerceIn(0f,100f)
+        val absent=aux?.third==true || temp !in 1f..480f
+        val bt=aux?.second?.takeUnless { absent }
+        if(SystemClock.elapsedRealtime()-now>=1200){ offline("Waiting for fresh data…"); return }
+        last=now
+        change.isEnabled=!absent && !paused && set>0 && link.viaBluetooth
+        status.text=if(paused)"Paused" else "● Wi-Fi"
+        status.setTextColor(if(paused)amber else mint)
+        info.text=String.format(Locale.US,"TLS  ·  %d dBm  ·  %.1f Hz (5 s)\nInterval %d ms  ·  Max %d ms  ·  Gaps >500 ms: %d\nWi-Fi: Set, Temp, Power\nBluetooth: other traces and recording%s",
+            d.optInt("rssi"),hz,interval,worst,gaps,if(aux==null)" (waiting)" else "")
+        message(note)
+        if(paused)return
+        actual.text=if(absent)"No tip" else String.format(Locale.US,"%.1f °C",temp)
+        setText.text=String.format(Locale.US,"Set  %.0f °C",set)
+        power.text=String.format(Locale.US,"Heater  %.1f%%",duty)
+        bar.progress=(duty*10).toInt()
+        chart.notice=if(absent)"No tip" else null
+        val missing=Float.NaN
+        if(bt!=null){
+            if(refAdc.isNaN()){refAdc=bt.adc;refWs=bt.ws0}
+            refAdc+=(bt.adc-refAdc)*0.01f
+            refWs+=(bt.ws0-refWs)*0.01f
+        } else refAdc=missing
+        chart.add(floatArrayOf(set,if(absent)missing else temp,duty*5f,
+            bt?.pidInput?:missing,bt?.avg?:missing,bt?.let{250f+(it.adc-refAdc)*8f}?:missing,
+            bt?.resistance?:missing,bt?.let{250f+(it.ws0-refWs)}?:missing,bt?.power?:missing),now)
+    }
+
+    fun show() {
+        val dialog=android.app.Dialog(a,android.R.style.Theme_Material_NoActionBar)
+        val box=LinearLayout(a).apply {
+            orientation=LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+            setPadding(dp(14),dp(8),dp(14),dp(12))
+        }
+        fun column()=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL }
+        fun row()=LinearLayout(a).apply { gravity=Gravity.CENTER_VERTICAL }
+        fun LinearLayout.part(v:View,w:Float=1f) { addView(v,LinearLayout.LayoutParams(0,-2,w)) }
+        fun action(t:String,run:()->Unit)=label(t,14,Color.WHITE).apply {
+            gravity=Gravity.CENTER
+            minHeight=dp(46)
+            background=pill(Color.rgb(28,34,41))
+            setOnClickListener { run() }
+        }
+        val head=row()
+        head.part(label("UniSolder",21,amber).apply { setTypeface(typeface,1) },1.4f)
+        head.part(status)
+        head.addView(action("Info"){info.visibility=if(info.visibility==View.VISIBLE)View.GONE else View.VISIBLE},dp(54),dp(44))
+        head.addView(action("×"){dialog.dismiss()}.apply { textSize=23f; contentDescription="Close" },dp(46),dp(44))
+        box.addView(head)
+        state.setTextColor(amber)
+        state.textSize=14f
+        state.setPadding(0,dp(6),0,dp(6))
+        state.visibility=View.GONE
+        box.addView(state)
+        info.visibility=View.GONE
+        info.setPadding(0,dp(6),0,dp(6))
+        box.addView(info)
+        val metrics=column().apply {
+            background=pill(Color.rgb(19,23,28))
+            setPadding(dp(14),dp(12),dp(14),dp(10))
+            gravity=Gravity.CENTER_VERTICAL
+        }
+        val readouts=row()
+        readouts.part(setText)
+        readouts.part(power)
+        metrics.addView(label("Tip temperature",14,muted))
+        actual.setTypeface(actual.typeface,1)
+        actual.setAutoSizeTextTypeUniformWithConfiguration(22,52,2,android.util.TypedValue.COMPLEX_UNIT_SP)
+        actual.maxLines=1
+        metrics.addView(actual,-1,dp(74))
+        metrics.addView(readouts)
+        bar.max=1000
+        bar.progressTintList=android.content.res.ColorStateList.valueOf(mint)
+        metrics.addView(bar,-1,dp(16))
+        val content=column()
+        content.addView(metrics,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)})
+        val plot=column()
+        plot.addView(label("Temperature  ·  60 s  ·  0–500 °C",14,muted),-1,dp(36))
+        chart.background=pill(Color.rgb(19,23,28))
+        chart.setPadding(0,0,0,0)
+        val heights=a.resources.displayMetrics
+        plot.addView(chart,-1,maxOf(dp(245),heights.heightPixels-dp(568)))
+        for(group in chart.series.chunked(3)){
+            val line=row()
+            for(s in group) {
+                val chip=label("● "+s.name,14,s.color)
+                fun sync(){ chip.alpha=if(s.visible)1f else 0.46f; chip.isSelected=s.visible }
+                sync()
+                chip.minHeight=dp(42)
+                chip.gravity=Gravity.CENTER
+                chip.setOnClickListener{ s.visible=!s.visible; sync(); chart.invalidate() }
+                line.part(chip)
+            }
+            plot.addView(line)
+        }
+        content.addView(plot)
+        val buttons=row()
+        lateinit var pause:TextView
+        pause=action("Pause"){
+            paused=!paused
+            pause.text=if(paused)"Resume" else "Pause"
+            change.isEnabled=false
+            if(last!=0L)status.text=if(paused)"Paused" else "Waiting…"
+        }
+        buttons.part(pause)
+        tools?.let { page ->
+            fun title()=if(page.recorder.recording)"Stop rec" else "Record"
+            lateinit var record:TextView
+            record=action(title()){page.toggleRecording(); record.text=title()}
+            buttons.part(record)
+        }
+        lateinit var focus:TextView
+        focus=action("Large"){
+            large=!large
+            plot.visibility=if(large)View.GONE else View.VISIBLE
+            focus.text=if(large)"Chart" else "Large"
+            actual.setAutoSizeTextTypeUniformWithConfiguration(22,if(large)104 else 52,2,android.util.TypedValue.COMPLEX_UNIT_SP)
+            actual.layoutParams=actual.layoutParams.apply{height=dp(if(large)170 else 74)}
+        }
+        buttons.part(focus)
+        content.addView(buttons)
+        val scroll=ScrollView(a).apply{addView(content)}
+        box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        change.text="Set °C"
+        change.background=pill(Color.rgb(36,43,51))
+        change.setTextColor(amber)
+        change.isAllCaps=false
+        change.isEnabled=false
         change.setOnClickListener {
             val t = EditText(a).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; hint="100–400 °C" }
             AlertDialog.Builder(a).setTitle("New setpoint").setView(t)
@@ -47,28 +237,72 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                             if(!closed && SystemClock.elapsedRealtime()-last < 1200 && link.viaBluetooth) {
                                 requestedAt=SystemClock.elapsedRealtime()
                                 target.set(n)
-                                state.text="Requesting $n °C…"
+                                message("Requesting $n °C…")
                             }
                         }.setNegativeButton("Cancel",null).show()
                 }.setNegativeButton("Cancel",null).show()
         }
-        val box=LinearLayout(a).apply {
-            orientation=LinearLayout.VERTICAL
-            addView(state)
-            addView(view, LinearLayout.LayoutParams(-1,0,1f))
-            addView(change)
+        val nav=row()
+        nav.part(change,1.3f)
+        val page=controls
+        val panel=page?.view
+        val parent=panel?.parent as? android.view.ViewGroup
+        val previousIndex=if(panel!=null)parent?.indexOfChild(panel)?:-1 else -1
+        val original=panel?.layoutParams
+        val visible=panel?.visibility==View.VISIBLE
+        var inControl=false
+        val toggle=action("Control · BT"){}
+        fun leave() {
+            if(!inControl || page==null || panel==null || parent==null)return
+            page.closeSettings()
+            page.setActive(visible)
+            box.removeView(panel)
+            panel.visibility=if(visible)View.VISIBLE else View.GONE
+            parent.addView(panel,previousIndex,original)
+            scroll.visibility=View.VISIBLE
+            change.visibility=View.VISIBLE
+            toggle.text="Control · BT"
+            inControl=false
         }
-        val dialog=android.app.Dialog(a)
+        if(page!=null && panel!=null && parent!=null) {
+            toggle.setOnClickListener {
+                if(inControl) leave()
+                else if(link.viaBluetooth && link.connected){
+                    parent.removeView(panel)
+                    scroll.visibility=View.GONE
+                    info.visibility=View.GONE
+                    change.visibility=View.GONE
+                    box.addView(panel,box.indexOfChild(nav),LinearLayout.LayoutParams(-1,0,1f))
+                    panel.visibility=View.VISIBLE
+                    inControl=true
+                    toggle.text="Back to live"
+                    page.setActive(true)
+                }
+            }
+            nav.part(toggle)
+        }
+        box.addView(nav)
         dialog.setContentView(box)
+        dialog.window?.apply {
+            statusBarColor=bg
+            navigationBarColor=bg
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        dialog.setOnKeyListener { _,code,event ->
+            if(code==android.view.KeyEvent.KEYCODE_BACK && inControl){
+                if(event.action==android.view.KeyEvent.ACTION_UP && page?.closeSettings()!=true)leave()
+                true
+            } else false
+        }
         dialog.setOnDismissListener {
             closed=true
-            view.destroy()
+            status.removeCallbacks(watchdog)
+            leave()
             Thread { runCatching { socket.close() }; link.endPrivate() }.start()
         }
         dialog.show()
         dialog.window?.setLayout(-1,-1)
-        val exit=Button(a).apply { text="Close"; setOnClickListener { dialog.dismiss() } }
-        box.addView(exit)
+        status.post(watchdog)
         Thread {
             var phase="Check Wi-Fi, Bluetooth, an 8-digit bridge PIN and firmware 1.3."
             try {
@@ -97,13 +331,15 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                 val reader=tls.inputStream.bufferedReader()
                 var beat=0L
                 var expected=0
-                var note="TLS · Bluetooth authorized"
+                var note=""
+                var until=0L
                 while(!closed && link.viaBluetooth) {
                     val line=reader.readLine() ?: break
                     val d=org.json.JSONObject(line)
                     val now=SystemClock.elapsedRealtime()
                     val valid=d.optBoolean("valid")
                     val set=d.optInt("setpoint",0)
+                    if(expected==0 && now>=until)note=""
                     val t=target.getAndSet(0)
                     if(t!=0 && valid && set>0 && now-requestedAt<1500 && link.confirmPrivate(t)) {
                         Thread.sleep(180)
@@ -112,6 +348,9 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                         tls.outputStream.flush()
                         expected=t
                         note="Sent $t °C · checking target"
+                    } else if(t!=0) {
+                        note="Request not sent. Check station."
+                        until=now+3500
                     } else if(now-beat>=1600) {
                         tls.outputStream.write(byteArrayOf(0,0))
                         tls.outputStream.flush()
@@ -119,15 +358,13 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                     }
                     if(expected!=0 && t==0 && (set==expected || now-requestedAt>3500)) {
                         note=if(set==expected)"Target $set °C observed" else "Target unconfirmed. Check station."
+                        until=now+3000
                         expected=0
                     }
                     val text=note
                     a.runOnUiThread {
                         if(!closed) {
-                            if(valid)last=now
-                            change.isEnabled=valid && set>0
-                            state.text=text
-                            view.evaluateJavascript("render("+d.toString()+")",null)
+                            render(d,now,text)
                         }
                     }
                 }
@@ -143,9 +380,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                 runCatching { socket.close() }
                 if(!closed) a.runOnUiThread {
                     if(!closed){
-                        change.isEnabled=false
-                        state.text=phase
-                        view.evaluateJavascript("render(null)",null)
+                        offline(phase)
                     }
                 }
             }
