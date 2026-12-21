@@ -252,6 +252,11 @@ class DeviceLink(private val ctx: Context) {
     private var btPinRejected = false
 
     /** Changes the PIN stored in the bridge (4 to 8 digits). Only over an open Bluetooth link; reconnects with the new PIN. */
+    fun scanWifi(): List<Pair<String,String>> {
+        check(viaBluetooth)
+        return bt.scanWifi()
+    }
+
     fun wifiRequest(command: String): String =
         if (viaBluetooth) bt.wifiRequest(command) else "Connect over Bluetooth first"
 
