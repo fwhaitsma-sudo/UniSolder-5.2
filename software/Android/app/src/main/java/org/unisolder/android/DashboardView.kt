@@ -20,11 +20,11 @@ class DashboardView(ctx: Context, private val onClose: () -> Unit) : FrameLayout
     private val status = TextView(ctx)
     private val powerBar = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal)
     private val powerText = TextView(ctx)
-    private val yellow = Color.rgb(255, 193, 7)
-    private val green = Color.rgb(105, 240, 174)
+    private val yellow = Color.rgb(255, 180, 84)
+    private val green = Color.rgb(103, 216, 189)
 
     init {
-        setBackgroundColor(Color.BLACK)
+        setBackgroundColor(Color.rgb(9,11,14))
         val d = resources.displayMetrics.density
         val col = LinearLayout(ctx)
         col.orientation = LinearLayout.VERTICAL
@@ -41,7 +41,7 @@ class DashboardView(ctx: Context, private val onClose: () -> Unit) : FrameLayout
 
         set.textSize = 32f
         set.gravity = Gravity.CENTER
-        set.setTextColor(Color.WHITE)
+        set.setTextColor(Color.rgb(130,199,255))
         col.addView(set, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         status.textSize = 20f
@@ -50,7 +50,7 @@ class DashboardView(ctx: Context, private val onClose: () -> Unit) : FrameLayout
         col.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         powerBar.max = 100
-        powerBar.progressTintList = ColorStateList.valueOf(yellow)
+        powerBar.progressTintList = ColorStateList.valueOf(green)
         val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (22 * d).toInt())
         lp.topMargin = (24 * d).toInt()
         col.addView(powerBar, lp)
@@ -67,7 +67,8 @@ class DashboardView(ctx: Context, private val onClose: () -> Unit) : FrameLayout
 
     fun update(s: Sample, power: Float) {
         actual.text = String.format(Locale.US, "%.0f°", s.temp)
-        actual.setTextColor(if (s.reached > 0f) green else yellow)
+        actual.setTextColor(yellow)
+        status.setTextColor(if (s.reached > 0f) green else Color.LTGRAY)
         set.text = String.format(Locale.US, "set %.0f°C", s.set)
         status.text = if (s.reached > 0f) "at temperature" else "heating"
         powerBar.progress = Math.round(power)
