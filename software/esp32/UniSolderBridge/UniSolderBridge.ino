@@ -77,7 +77,7 @@ static void observe(uint8_t b) {
     if (p[0] == 3) {
       setTemp = p[3] * 2.0f;
       tipTemp = p[4] * 0.5f + p[5] * 128.0f;
-      duty = (p[32] + p[33] * 256) / 128.0f;
+      duty = (p[32] + p[33] * 256) * (100.0f/65536.0f);
       sampleAt = millis(); haveSample = true; ++sampleSeq;
     }
     rxCount = 0;
@@ -291,7 +291,7 @@ static void privateWorker(void*) {
   for(;;) {
     if(xQueueReceive(grants,&g,portMAX_DELAY)!=pdTRUE) continue;
 
-    if(!g.id || g.id!=sessionId.load()) continue;
+    if(!g.id || g.id!=sessionId.load()) { mbedtls_platform_zeroize(g.key,32); continue; }
     mbedtls_ssl_config cfg;
     mbedtls_ssl_config_init(&cfg);
     int rc=mbedtls_ssl_config_defaults(&cfg,MBEDTLS_SSL_IS_SERVER,MBEDTLS_SSL_TRANSPORT_STREAM,MBEDTLS_SSL_PRESET_DEFAULT);
@@ -349,7 +349,7 @@ static void privateTick() {
   Request req;
   if(!frameLeft && !inCtrl && !SerialBT.available() && xQueueReceive(commands,&req,0)==pdTRUE) {
     if(req.id!=sessionId.load() || millis()-req.at>500 || req.degrees!=confirmed ||
-       millis()-confirmAt>4000 || !haveSample || millis()-sampleAt>500 || setTemp<=0) return;
+       millis()-confirmAt>4000 || !haveSample || millis()-sampleAt>500 || setTemp<=0 || tipTemp<1 || tipTemp>480) return;
     confirmed=0;
     uint8_t f[66]={0x7e,0x11,(uint8_t)req.degrees,(uint8_t)(req.degrees>>8)};
     f[65]=crc8(f+1); Serial2.write(f,66);
@@ -574,12 +574,6 @@ void loop() {
       for (int i = 0; i < n; ++i) observe(buf[i]);
       SerialBT.write(buf, n);
     }
-  }
-  // Only generate the documented no-op when no Bluetooth client owns the link.
-  if (!client && !SerialBT.hasClient() && webStarted && WiFi.status() == WL_CONNECTED && millis() - keepAt >= 1000) {
-    uint8_t noop[66] = {0x7E}; // zero payload has zero CRC
-    Serial2.write(noop, sizeof(noop));
-    keepAt = millis();
   }
   if (replyPending && unlocked && (!rxCount || millis()-rxAt > 200)) sendNetworkStatus();
   if (scanning && (!unlocked || !rxCount || millis()-rxAt>200)) scanTick();
