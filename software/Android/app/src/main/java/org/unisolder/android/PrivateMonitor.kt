@@ -72,23 +72,27 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         Thread {
             var phase="Check Wi-Fi, Bluetooth, an 8-digit bridge PIN and firmware 1.3."
             try {
+                phase="TLS library initialization"
+                val crypto=BcTlsCrypto(java.security.SecureRandom())
+                phase="Check Wi-Fi, Bluetooth, an 8-digit bridge PIN and firmware 1.3."
                 val grant=link.privateGrant()
                 val ip=(4..7).joinToString("."){(grant[it].toInt() and 255).toString()}
                 val key=grant.copyOfRange(32,64)
                 grant.fill(0)
                 phase="Cannot connect to bridge on the local network."
-                Thread.sleep(450)
-                if(closed)return@Thread
-                socket.connect(InetSocketAddress(ip,8443),4000)
-                socket.soTimeout=5000
-                socket.tcpNoDelay=true
-                phase="TLS handshake failed."
-                val client=object: PSKTlsClient(BcTlsCrypto(java.security.SecureRandom()),BasicTlsPSKIdentity("UniSolder",key)){
+                val client=object: PSKTlsClient(crypto,BasicTlsPSKIdentity("UniSolder",key)){
                     override fun getSupportedVersions()=arrayOf(ProtocolVersion.TLSv12)
                     override fun getSupportedCipherSuites()=intArrayOf(CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256)
                 }
+                Thread.sleep(450)
+                if(closed)return@Thread
+                socket.connect(InetSocketAddress(ip,8443),4000)
+                socket.soTimeout=15000
+                socket.tcpNoDelay=true
+                phase="TLS handshake failed."
                 val tls=TlsClientProtocol(socket.getInputStream(),socket.getOutputStream())
                 try { tls.connect(client) } finally { key.fill(0) }
+                socket.soTimeout=5000
                 phase="Session ended. Reopen to reconnect."
                 val reader=tls.inputStream.bufferedReader()
                 var beat=0L
@@ -127,7 +131,13 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                         }
                     }
                 }
-            } catch (_:Exception) {
+            } catch (e:Exception) {
+                val detail = when(e) {
+                    is TlsFatalAlertReceived -> "Peer alert " + e.alertDescription
+                    is TlsFatalAlert -> "Client alert " + e.alertDescription
+                    else -> e.javaClass.simpleName
+                }
+                phase += " · " + detail
                 AppLog.warn(phase)
             } finally {
                 runCatching { socket.close() }
