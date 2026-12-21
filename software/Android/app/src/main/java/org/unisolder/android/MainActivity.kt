@@ -546,6 +546,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
         for (d in devs) items.add((d.name ?: "?") + "\n" + d.address)
         items.add("Do not use Bluetooth")
         if (link.viaBluetooth) items.add("Change the bridge PIN\u2026")
+        if (link.viaBluetooth) items.add("Wi-Fi setup")
         AlertDialog.Builder(this)
             .setTitle("Bluetooth bridge")
             .setMessage(if (devs.isEmpty()) "Pair the \"UniSolder\" device in the Android Bluetooth settings first." else null)
@@ -555,6 +556,8 @@ class MainActivity : Activity(), DeviceLink.Listener {
                     askPin()
                 } else if (which == devs.size + 1) {
                     askNewPin()
+                } else if (which == devs.size + 2) {
+                    wifiSetupDialog()
                 } else {
                     io.execute {
                         link.stopBluetooth()
@@ -564,6 +567,63 @@ class MainActivity : Activity(), DeviceLink.Listener {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun wifiSetupDialog() {
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(48, 16, 48, 16)
+        }
+        val state = android.widget.TextView(this)
+        val ssid = android.widget.EditText(this).apply { hint = "2.4 GHz SSID"; setSingleLine() }
+        val key = android.widget.EditText(this).apply {
+            hint = "Password"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled = false
+        }
+        box.addView(state)
+        box.addView(ssid)
+        box.addView(key)
+        fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+        fun request(cmd: String) {
+            state.text = "Waiting for bridge…"
+            for (i in 0 until box.childCount) box.getChildAt(i).isEnabled = false
+            io.execute {
+                val result = runCatching { link.wifiRequest(cmd) }.getOrDefault("Connection interrupted")
+                runOnUiThread {
+                    state.text = result
+                    for (i in 0 until box.childCount) box.getChildAt(i).isEnabled = true
+                }
+            }
+        }
+        fun action(label: String, runAction: () -> Unit) {
+            box.addView(android.widget.Button(this).apply {
+                text = label
+                setOnClickListener { runAction() }
+            })
+        }
+        action("Save and connect") {
+            val s = ssid.text.toString().toByteArray()
+            val k = key.text.toString().toByteArray()
+            if (s.size !in 1..32 || k.size !in 8..63 || k.any { it.toInt() !in 32..126 }) {
+                state.text = "SSID 1–32 bytes, password 8–63 printable ASCII characters."
+            } else {
+                key.text.clear()
+                request("SET:" + hex(s) + ":" + hex(k))
+            }
+        }
+        action("Refresh status") { request("STATUS") }
+        action("Enable saved network") { request("ON") }
+        action("Turn Wi-Fi off") { request("OFF") }
+        action("Forget network") {
+            AlertDialog.Builder(this).setMessage("Remove saved Wi-Fi credentials from the bridge?")
+                .setPositiveButton("Forget") { _, _ -> request("FORGET") }.setNegativeButton("Cancel", null).show()
+        }
+        AlertDialog.Builder(this).setTitle("Wi-Fi setup")
+            .setMessage("Use a trusted LAN. Anyone on the network can read station telemetry.")
+            .setView(android.widget.ScrollView(this).apply { addView(box) })
+            .setNegativeButton("Close", null).show()
+        request("STATUS")
     }
 
     private fun askNewPin() {
