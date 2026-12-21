@@ -641,6 +641,10 @@ class MainActivity : Activity(), DeviceLink.Listener {
     @android.annotation.SuppressLint("MissingPermission")
     private fun quickWifi(setupOnly: Boolean = false) {
         if(pendingWifi!=null || isFinishing || isDestroyed)return
+        if(!setupOnly && !link.connected && ViewerStore.has(this,link.btAddress)){
+            PrivateMonitor(this,link,viewer=true).show()
+            return
+        }
         if(link.connected && !link.viaBluetooth) {
             showMessage("Wi-Fi","Unplug USB first. Bluetooth authorizes the secure Wi-Fi session.")
             return
@@ -686,7 +690,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
                 runOnUiThread {
                     if(!active())return@runOnUiThread
                     val status=result.substringAfterLast('\n')
-                    val current=result.startsWith("Bridge 1.3") || result.startsWith("Bridge US52C-OTA-1.3")
+                    val current=result.startsWith("Bridge 1.5") || result.startsWith("Bridge 1.3") || result.startsWith("Bridge US52C-OTA-1.3")
                     when {
                         !link.viaBluetooth || !link.connected -> { finish();showMessage("Wi-Fi","Bluetooth disconnected. Tap Wi-Fi to retry.") }
                         status.startsWith("Connected ") && current -> {
@@ -778,6 +782,41 @@ class MainActivity : Activity(), DeviceLink.Listener {
                 setOnClickListener { runAction() }
             })
         }
+        fun manageViewer(pair:Boolean) {
+            for(i in 0 until box.childCount)box.getChildAt(i).isEnabled=false
+            state.text=if(pair)"Pairing viewer…" else "Revoking viewer…"
+            val address=link.btAddress
+            io.execute {
+                val result=runCatching {
+                    check(address.isNotEmpty() && link.connected && link.viaBluetooth)
+                    if(pair) {
+                        check(link.btPin.length==8)
+                        val frame=link.pairViewer()
+                        ViewerStore.save(this,address,frame)
+                        "Viewer paired. Use Wi-Fi on the home screen, even without Bluetooth."
+                    } else {
+                        val response=link.wifiRequest("VIEWOFF")
+                        if(response=="Viewer revoked")ViewerStore.forget(this)
+                        response
+                    }
+                }.getOrElse { "Not confirmed. Check bridge 1.5a, Wi-Fi and the 8-digit PIN. Retry or revoke." }
+                runOnUiThread {
+                    if(box.isAttachedToWindow) {
+                        state.text=result
+                        for(i in 0 until box.childCount)box.getChildAt(i).isEnabled=true
+                    }
+                }
+            }
+        }
+        action("Pair Wi-Fi viewer") {
+            AlertDialog.Builder(this).setTitle("Allow viewing without Bluetooth?")
+                .setMessage("This phone can read live data over your local Wi-Fi. Replaces any previous viewer. Control still requires Bluetooth.")
+                .setPositiveButton("Pair"){_,_->manageViewer(true)}.setNegativeButton("Cancel",null).show()
+        }
+        action("Revoke Wi-Fi viewer") {
+            AlertDialog.Builder(this).setMessage("Disconnect the viewer and delete its key from the bridge?")
+                .setPositiveButton("Revoke"){_,_->manageViewer(false)}.setNegativeButton("Cancel",null).show()
+        }
         action("Private Wi-Fi dashboard") {
             PrivateMonitor(this, link, toolsPage, controlPage) { monitorSample }.show()
         }
@@ -826,7 +865,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
                 .setPositiveButton("Forget") { _, _ -> request("FORGET") }.setNegativeButton("Cancel", null).show()
         }
         AlertDialog.Builder(this).setTitle("Wi-Fi setup")
-            .setMessage("Private dashboard requires bridge 1.3, an 8-digit PIN and Bluetooth. Older firmware exposes telemetry on the LAN.")
+            .setMessage("Bridge 1.5a and an 8-digit PIN are required to pair a viewer. Bluetooth is required for pairing and control.")
             .setView(android.widget.ScrollView(this).apply { addView(box) })
             .setNegativeButton("Close", null).show()
         request("STATUS")
