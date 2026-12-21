@@ -124,6 +124,8 @@ class BtLink {
                     if (crc(p) == acc[i + 65]) {
                         if (p[0].toInt() == -2 && p[1].toInt() == 87 && p[2].toInt() == 70) {
                             wifiReplies.offer(p)
+                        } else if (p[0].toInt() == -2 && p[1].toInt() == 87 && p[2].toInt() == 83) {
+                            scanResults.offer(p)
                         } else frames.offer(p)
                         i += FRAME
                     } else {
@@ -192,11 +194,52 @@ class BtLink {
 
     private val wifiReplies = LinkedBlockingQueue<ByteArray>(4)
 
+    private val scanResults = LinkedBlockingQueue<ByteArray>(300)
+
+    fun scanWifi(): List<Pair<String,String>> {
+        scanResults.clear()
+        check(connected && writeText("#WIFI:SCAN\n"))
+        val found = mutableMapOf<String, Pair<Int,String>>()
+        val until = android.os.SystemClock.elapsedRealtime() + 20000
+        while (true) {
+            val p = scanResults.poll(until - android.os.SystemClock.elapsedRealtime(), TimeUnit.MILLISECONDS)
+                ?: error("Scan timeout")
+            if (p[3].toInt() == 2) break
+            check(p[3].toInt() == 1)
+            val len = p[6].toInt()
+            if (len !in 1..32) continue
+            val name = String(p, 7, len, Charsets.UTF_8)
+            val db = p[4].toInt()
+            val auth = when (p[5].toInt()) {
+                0 -> "Open • unsupported"
+                1 -> "WEP • unsupported"
+                2 -> "WPA"
+                3 -> "WPA2"
+                4 -> "WPA/WPA2"
+                5 -> "Enterprise • unsupported"
+                6 -> "WPA3"
+                7 -> "WPA2/WPA3"
+                else -> "Other"
+            }
+            if (db > (found[name]?.first ?: -999)) found[name] = db to auth
+        }
+        return found.entries.sortedByDescending { it.value.first }.map {
+            it.key to (it.key + "\n" + it.value.first + " dBm · " + it.value.second)
+        }
+    }
+
     fun wifiRequest(command: String): String {
         wifiReplies.clear()
         if (!connected || !writeText("#WIFI:" + command + "\n")) return "Bluetooth disconnected"
         val p = wifiReplies.poll(4, TimeUnit.SECONDS) ?: return "No reply. Check the ESP32 firmware and refresh."
-        return when (p[3].toInt()) {
+        val version = String(p, 8, 22, Charsets.US_ASCII).substringBefore('\u0000')
+        val prefix = if (version.isEmpty()) "" else "Bridge $version\n"
+        if (command.startsWith("OTA:")) {
+            if (p[31].toInt() != 1) return "Update not authorized. Check Wi-Fi and firmware."
+            val ip = (4..7).joinToString(".") { (p[it].toInt() and 255).toString() }
+            return prefix + "Open http://$ip/update within 3 minutes and upload the same file. Keep Bluetooth connected."
+        }
+        return prefix + when (p[3].toInt()) {
             0 -> "No network saved"
             1 -> "Wi-Fi off • network saved"
             2 -> "Connecting • refresh in a few seconds. Check credentials if this persists."
