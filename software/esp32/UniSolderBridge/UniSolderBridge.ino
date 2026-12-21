@@ -92,7 +92,7 @@ static void drainStation() {
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
 // A paired, PIN-unlocked phone authorizes one exact file for 3 minutes.
-static const char bridgeVersion[] = "US52C-OTA-1.3";
+static const char bridgeVersion[] = "US52C-OTA-1.3a";
 static uint8_t expectedHash[32];
 static bool armed=false, writing=false, installed=false;
 static uint32_t armedAt=0, rebootAt=0;
@@ -240,19 +240,28 @@ static int tlsRx(void *ctx,unsigned char *p,size_t n) {
 static bool pendingIO(int rc) {
   return rc==MBEDTLS_ERR_SSL_WANT_READ || rc==MBEDTLS_ERR_SSL_WANT_WRITE;
 }
+// Stage and public error number only. Never log the PSK or handshake data.
+static std::atomic<uint32_t> tlsReport(0);
+static void reportStage(char stage, int code=0) {
+  tlsReport.store((uint32_t(stage)<<16) | (uint32_t(code<0?-code:code)&65535));
+}
 static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
   mbedtls_ssl_context ssl;
   mbedtls_ssl_init(&ssl);
   bool ok=false;
-  if (!mbedtls_ssl_setup(&ssl,config)) {
+  int setupResult=mbedtls_ssl_setup(&ssl,config);
+  if (setupResult) reportStage('M',setupResult);
+  else {
+    reportStage('H');
     mbedtls_ssl_set_bio(&ssl,&fd,tlsTx,tlsRx,nullptr);
     uint32_t start=millis();
-    while(sessionId.load()==id && millis()-start<6000) {
+    while(sessionId.load()==id && millis()-start<18000) {
       int rc=mbedtls_ssl_handshake(&ssl);
-      if(!rc){ok=true;break;}
-      if(!pendingIO(rc)) break;
+      if(!rc){ok=true;reportStage('S');break;}
+      if(!pendingIO(rc)) {reportStage('E',rc);break;}
       delay(5);
     }
+    if(!ok && millis()-start>=18000) reportStage('T',18);
     char msg[320]; uint8_t input[2]; size_t got=0;
     uint32_t lastInput=millis();
     while(ok && sessionId.load()==id && millis()-lastInput<8000) {
@@ -301,15 +310,17 @@ static void privateWorker(void*) {
     mbedtls_ssl_conf_min_tls_version(&cfg,MBEDTLS_SSL_VERSION_TLS1_2);
     if(!rc)rc=mbedtls_ssl_conf_psk(&cfg,g.key,sizeof(g.key),identity,sizeof(identity)-1);
     mbedtls_platform_zeroize(g.key,sizeof(g.key));
+    if(rc) reportStage('C',rc);
     int server=rc?-1:socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
     if(server>=0) {
       sockaddr_in addr={};addr.sin_family=AF_INET;addr.sin_port=htons(8443);
       int yes=1;setsockopt(server,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
       if(!bind(server,(sockaddr*)&addr,sizeof(addr)) && !listen(server,1) && fcntl(server,F_SETFL,O_NONBLOCK)==0) {
         uint32_t start=millis();
-        while(sessionId.load()==g.id && millis()-start<20000) {
+        while(sessionId.load()==g.id && millis()-start<35000) {
           int peer=accept(server,nullptr,nullptr);
           if(peer<0){delay(25);continue;}
+          if(fcntl(peer,F_SETFL,O_NONBLOCK)!=0){reportStage('N',errno);::close(peer);continue;}
           setsockopt(peer,IPPROTO_TCP,TCP_NODELAY,&yes,sizeof(yes));
           bool done=servePeer(peer,g.id,&cfg);
           ::close(peer);
@@ -330,6 +341,7 @@ static void sendGrant(uint8_t *f) {
   Grant g={};g.id=++issued;
   esp_fill_random(g.key,32);
   memcpy(f+33,g.key,32);
+  reportStage('A');
   issuedAt=millis();
   sessionId.store(g.id);
   xQueueOverwrite(grants,&g);
@@ -429,7 +441,9 @@ static void sendNetworkStatus() {
     IPAddress ip = WiFi.localIP();
     for (int i=0;i<4;i++) f[5+i] = ip[i];
   }
-  memcpy(f+9,bridgeVersion,sizeof(bridgeVersion));
+  uint32_t report=tlsReport.load();
+  if(report) snprintf((char*)f+9,23,"%s %c%04X",bridgeVersion,(int)(report>>16),(unsigned)(report&65535));
+  else memcpy(f+9,bridgeVersion,sizeof(bridgeVersion));
   f[32]=authorized();
   if(privateReply) { privateReply=false; sendGrant(f); }
   f[65] = crc8(f+1);
