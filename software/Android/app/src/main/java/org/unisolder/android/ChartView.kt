@@ -18,9 +18,9 @@ class ChartView(ctx: Context) : View(ctx) {
     }
 
     val series = listOf(
-        Series("Set", Color.rgb(255, 82, 82), true),
-        Series("Temp", Color.rgb(105, 240, 174), true),
-        Series("Power", Color.rgb(255, 202, 40), true),
+        Series("Set", Color.rgb(130, 199, 255), true),
+        Series("Temp", Color.rgb(255, 180, 84), true),
+        Series("Power", Color.rgb(103, 216, 189), true),
         // the temperature the PID loop reacts to (smoothed temperature plus the derivative term); off until switched on
         Series("PID input", Color.rgb(64, 196, 255), false),
         // diagnostics (off by default): the temperature after the station's averaging filter and the change of the raw
@@ -47,13 +47,14 @@ class ChartView(ctx: Context) : View(ctx) {
     private var axInit = false
 
     private val gridPaint = Paint().apply {
-        color = Color.argb(70, 255, 255, 255)
+        color = Color.rgb(48, 54, 64)
         strokeWidth = 1f
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(170, 255, 255, 255)
         textSize = 11f * resources.displayMetrics.scaledDensity
     }
+    private val setDash = android.graphics.DashPathEffect(floatArrayOf(5f * resources.displayMetrics.density, 4f * resources.displayMetrics.density), 0f)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f * resources.displayMetrics.density
@@ -159,6 +160,7 @@ class ChartView(ctx: Context) : View(ctx) {
                 }
                 if (!pen) { path.moveTo(x, y); pen = true } else path.lineTo(x, y)
             }
+            linePaint.pathEffect = if (s.name == "Set") setDash else null
             linePaint.color = s.color
             canvas.drawPath(path, linePaint)
         }
