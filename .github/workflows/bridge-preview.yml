@@ -1,0 +1,37 @@
+name: Bridge dashboard preview
+on:
+  push:
+    branches: [wifi-integration]
+    paths:
+      - software/esp32/UniSolderBridge/UniSolderBridge.ino
+      - .github/workflows/bridge-preview.yml
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check responsive layout with simulated telemetry
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          src=pathlib.Path("software/esp32/UniSolderBridge/UniSolderBridge.ino").read_text()
+          html=src.split('R"HTML(')[1].split(')HTML"')[0]
+          fixture="""
+          const now=performance.now();
+          const sample=i=>({t:now-(240-i)*250,valid:true,temperature:250-75*Math.exp(-i/32)+2*Math.sin(i/9),setpoint:250,duty:10+60*Math.exp(-i/50)+7*Math.cos(i/6),rssi:-88,bt:true,uptime:3662,version:"US52C-OTA-1.1"});
+          points=Array.from({length:240},(_,i)=>sample(i));gap=false;
+          render(sample(240));
+          if(document.body.scrollWidth<=innerWidth && el('temp').textContent.includes('°C') && el('status').textContent.includes('Live')) document.body.dataset.test='passed';
+          """
+          pathlib.Path("preview.html").write_text(html.replace("tick()\n</script>",fixture+"\n</script>"))
+          PY
+          for width in 320 384 1000; do
+            google-chrome --headless --disable-gpu --window-size=$width,1000 --screenshot=preview-$width.png --dump-dom "file://$PWD/preview.html" > dom
+            grep -q 'data-test="passed"' dom
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dashboard-preview
+          path: preview-*.png
