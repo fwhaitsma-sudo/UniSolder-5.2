@@ -131,6 +131,8 @@ class MainActivity : Activity(), DeviceLink.Listener {
     }
 
     override fun onDestroy() {
+        pendingWifi?.dismiss()
+        pendingWifi=null
         controlPage.destroy()
         toolsPage.recorder.stop()
         AppLog.listener = null
@@ -189,17 +191,28 @@ class MainActivity : Activity(), DeviceLink.Listener {
         statusText.maxLines = 2
         statusRow.addView(statusText, LinearLayout.LayoutParams(0, WRAP, 1f))
         connectButton = Button(this)
-        connectButton.text = "Connect"
+        connectButton.text = "Retry"
         connectButton.setOnClickListener { link.retry() }
-        statusRow.addView(connectButton)
+        val routes = LinearLayout(this).apply { setPadding(dp(6),0,dp(6),0) }
+        routes.addView(connectButton,LinearLayout.LayoutParams(0,WRAP,1f))
         btButton = Button(this)
         btButton.setOnClickListener {
             // with the cable connected the button only shows the connection type
             if (!(link.connected && !link.viaBluetooth)) chooseBluetooth()
         }
         updateBtButton()
-        statusRow.addView(btButton)
+        routes.addView(btButton,LinearLayout.LayoutParams(0,WRAP,1f))
+        routes.addView(Button(this).apply {
+            text="Wi-Fi"
+            setTextColor(Color.parseColor("#67D8BD"))
+            setOnClickListener { quickWifi() }
+        },LinearLayout.LayoutParams(0,WRAP,1f))
+        routes.addView(Button(this).apply {
+            text="Setup"
+            setOnClickListener { quickWifi(true) }
+        },LinearLayout.LayoutParams(0,WRAP,1f))
         root.addView(statusRow)
+        root.addView(routes)
 
         val content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
@@ -621,6 +634,117 @@ class MainActivity : Activity(), DeviceLink.Listener {
             .show()
     }
 
+    private val wifiPermission = 6174
+    private var setupAfterPermission = false
+    private var pendingWifi: AlertDialog? = null
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun quickWifi(setupOnly: Boolean = false) {
+        if(pendingWifi!=null || isFinishing || isDestroyed)return
+        if(link.connected && !link.viaBluetooth) {
+            showMessage("Wi-Fi","Unplug USB first. Bluetooth authorizes the secure Wi-Fi session.")
+            return
+        }
+        if(Build.VERSION.SDK_INT>=31 && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED) {
+            setupAfterPermission=setupOnly
+            requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT),wifiPermission)
+            return
+        }
+        val adapter=android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+        if(adapter==null || !adapter.isEnabled) {
+            showMessage("Wi-Fi","Turn on Bluetooth to authorize this session, then tap Wi-Fi.")
+            return
+        }
+        if(!link.viaBluetooth) {
+            val devices=adapter.bondedDevices.toList().sortedBy { it.name?:"" }
+            if(devices.isEmpty()){
+                showMessage("Wi-Fi","Pair the UniSolder bridge in Android Bluetooth settings first.")
+                return
+            }
+            if(!link.btEnabled || devices.none { it.address==link.btAddress }){
+                AlertDialog.Builder(this).setTitle("Choose the paired UniSolder bridge")
+                    .setItems(devices.map{(it.name?:"Bridge")+"\n"+it.address}.toTypedArray()){_,index->
+                        wifiPin(devices[index].address,setupOnly)
+                    }.setNegativeButton("Cancel",null).show()
+                return
+            }
+            if(!setupOnly && link.btPin.length!=8){ wifiPin(link.btAddress,false); return }
+        }
+        val wait=AlertDialog.Builder(this).setTitle(if(setupOnly)"Wi-Fi setup" else "Private Wi-Fi")
+            .setMessage("Connecting to the Bluetooth bridge…")
+            .setNegativeButton("Cancel",null).show()
+        pendingWifi=wait
+        wait.setOnDismissListener { if(pendingWifi===wait)pendingWifi=null }
+        val deadline=android.os.SystemClock.elapsedRealtime()+20000L
+        fun active()=pendingWifi===wait && wait.isShowing && !isDestroyed && !isFinishing
+        fun finish() { pendingWifi=null; wait.dismiss() }
+        fun checkBridge(wake:Boolean) {
+            if(!active())return
+            wait.setMessage("Checking the station network…")
+            io.execute {
+                val result=runCatching { link.wifiRequest(if(wake)"ON" else "STATUS") }.getOrDefault("Connection interrupted")
+                runOnUiThread {
+                    if(!active())return@runOnUiThread
+                    val status=result.substringAfterLast('\n')
+                    val current=result.startsWith("Bridge 1.3") || result.startsWith("Bridge US52C-OTA-1.3")
+                    when {
+                        !link.viaBluetooth || !link.connected -> { finish();showMessage("Wi-Fi","Bluetooth disconnected. Tap Wi-Fi to retry.") }
+                        status.startsWith("Connected ") && current -> {
+                            finish()
+                            PrivateMonitor(this,link,toolsPage,controlPage){monitorSample}.show()
+                        }
+                        android.os.SystemClock.elapsedRealtime()>=deadline -> {finish();wifiSetupDialog()}
+                        current && !wake && status.startsWith("Wi-Fi off") -> checkBridge(true)
+                        current && (wake || status.startsWith("Connecting")) ->
+                            ui.postDelayed({checkBridge(false)},1000)
+                        else -> {finish();wifiSetupDialog()}
+                    }
+                }
+            }
+        }
+        fun awaitBluetooth() {
+            if(!active())return
+            when {
+                link.connected && link.viaBluetooth -> {
+                    if(setupOnly){finish();wifiSetupDialog()}
+                    else if(link.btPin.length!=8){finish();askNewPin()}
+                    else checkBridge(false)
+                }
+                statusText.text.toString().contains("wrong PIN",true) -> {finish();wifiPin(link.btAddress,setupOnly)}
+                android.os.SystemClock.elapsedRealtime()>=deadline || link.connected -> {
+                    finish()
+                    showMessage("Wi-Fi","Bridge unavailable. Check Bluetooth and the station, then retry.")
+                }
+                else -> ui.postDelayed({awaitBluetooth()},250)
+            }
+        }
+        if(!link.connected)link.retry()
+        awaitBluetooth()
+    }
+
+    private fun wifiPin(address:String,setupOnly:Boolean) {
+        val pin=android.widget.EditText(this).apply {
+            hint="Bridge PIN"
+            inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            isSaveEnabled=false
+        }
+        AlertDialog.Builder(this).setTitle("Authorize Wi-Fi via Bluetooth")
+            .setMessage("Enter the existing bridge PIN. The app remembers this bridge and PIN for reconnecting.")
+            .setView(pin).setPositiveButton("Connect"){_,_->
+                val entered=pin.text.toString()
+                if(!entered.matches(Regex("[0-9]{4,8}"))){
+                    showMessage("Bridge PIN","Enter 4–8 digits. The private dashboard needs 8.")
+                }else {
+                    link.btPin=entered
+                    link.btAddress=address
+                    link.btEnabled=true
+                    updateBtButton()
+                    statusText.text="Connecting…"
+                    quickWifi(setupOnly)
+                }
+            }.setNegativeButton("Cancel",null).show()
+    }
+
     private fun wifiSetupDialog() {
         val box = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
@@ -746,6 +870,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if(requestCode==wifiPermission && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED)quickWifi(setupAfterPermission)
         if (requestCode == REQ_BT && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) chooseBluetooth()
     }
 
