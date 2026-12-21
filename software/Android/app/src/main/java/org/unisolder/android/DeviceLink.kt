@@ -257,6 +257,10 @@ class DeviceLink(private val ctx: Context) {
         return bt.scanWifi()
     }
 
+    fun privateGrant(): ByteArray { check(viaBluetooth); return bt.privateGrant() }
+    fun confirmPrivate(t: Int) = viaBluetooth && bt.connected && bt.writeText("#CONFIRM:$t\n")
+    fun endPrivate() { if (viaBluetooth) bt.writeText("#ENDPRIVATE\n") }
+
     fun wifiRequest(command: String): String =
         if (viaBluetooth) bt.wifiRequest(command) else "Connect over Bluetooth first"
 
