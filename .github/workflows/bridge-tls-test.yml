@@ -1,0 +1,68 @@
+name: Bridge TLS interoperability
+on:
+  push:
+    branches: [wifi-integration]
+    paths: ['.github/workflows/bridge-tls-test.yml']
+permissions: {}
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Test loopback with synthetic key and the pilot cipher suite
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libmbedtls-dev
+          for a in bctls bcprov bcutil; do
+            curl -fsSLo "$a.jar" "https://repo.maven.apache.org/maven2/org/bouncycastle/$a-jdk18on/1.83/$a-jdk18on-1.83.jar"
+          done
+          cat > server.c <<'EOF'
+          #include <mbedtls/net_sockets.h>
+          #include <mbedtls/ssl.h>
+          #include <sys/random.h>
+          #include <assert.h>
+          static int rng(void *ctx,unsigned char *p,size_t n){return getrandom(p,n,0)==n?0:-1;}
+          int main(){
+            mbedtls_net_context s,c;
+            mbedtls_net_init(&s);mbedtls_net_init(&c);
+            assert(!mbedtls_net_bind(&s,"127.0.0.1","18443",MBEDTLS_NET_PROTO_TCP));
+            mbedtls_ssl_context ssl; mbedtls_ssl_init(&ssl);
+            mbedtls_ssl_config cfg; mbedtls_ssl_config_init(&cfg);
+            assert(!mbedtls_ssl_config_defaults(&cfg,MBEDTLS_SSL_IS_SERVER,MBEDTLS_SSL_TRANSPORT_STREAM,MBEDTLS_SSL_PRESET_DEFAULT));
+            const int suites[]={MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256,0};
+            unsigned char key[32]={0};
+            mbedtls_ssl_conf_rng(&cfg,rng,NULL);mbedtls_ssl_conf_ciphersuites(&cfg,suites);
+            assert(!mbedtls_ssl_conf_psk(&cfg,key,32,(unsigned char*)"UniSolder",9));
+            assert(!mbedtls_ssl_setup(&ssl,&cfg));
+            assert(!mbedtls_net_accept(&s,&c,NULL,0,NULL));
+            mbedtls_ssl_set_bio(&ssl,&c,mbedtls_net_send,mbedtls_net_recv,NULL);
+            assert(!mbedtls_ssl_handshake(&ssl));
+            assert(mbedtls_ssl_write(&ssl,(unsigned char*)"OK",2)==2);
+            return 0;
+          }
+          EOF
+          gcc server.c -o server -lmbedtls -lmbedx509 -lmbedcrypto
+          cat > Client.java <<'EOF'
+          import org.bouncycastle.tls.*;
+          import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto;
+          class Client {
+            public static void main(String[] args) throws Exception {
+              var client=new PSKTlsClient(new BcTlsCrypto(new java.security.SecureRandom()),new BasicTlsPSKIdentity("UniSolder",new byte[32])){
+                protected ProtocolVersion[] getSupportedVersions(){return new ProtocolVersion[]{ProtocolVersion.TLSv12};}
+                protected int[] getSupportedCipherSuites(){return new int[]{CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256};}
+              };
+              try(var s=new java.net.Socket("127.0.0.1",18443)){
+                s.setSoTimeout(5000);
+                var tls=new TlsClientProtocol(s.getInputStream(),s.getOutputStream());
+                tls.connect(client);
+                if(!"OK".equals(new String(tls.getInputStream().readNBytes(2)))) throw new Exception();
+              }
+            }
+          }
+          EOF
+          javac -cp '*' Client.java
+          ./server &
+          pid=$!
+          sleep 1
+          java -cp '.:*' Client
+          wait "$pid"
