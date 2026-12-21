@@ -53,6 +53,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     // live page
     private lateinit var readout: TextView
+    private lateinit var setValue: TextView
     private lateinit var powerText: TextView
     private lateinit var powerBar: ProgressBar
     private lateinit var chart: ChartView
@@ -156,6 +157,13 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     // ------------------------------------------------------------------ UI
 
+    private fun panel(fill: String = "#13171C", radius: Int = 17) =
+        android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.parseColor(fill))
+            cornerRadius = dp(radius).toFloat()
+            setStroke(dp(1),Color.parseColor("#252A32"))
+        }
+
     private fun buildUi() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -164,9 +172,21 @@ class MainActivity : Activity(), DeviceLink.Listener {
         statusRow.orientation = LinearLayout.HORIZONTAL
         statusRow.gravity = Gravity.CENTER_VERTICAL
         statusRow.setPadding(dp(12), dp(8), dp(12), dp(4))
+        val brand = TextView(this).apply {
+            text = android.text.SpannableString("UniSolder").apply {
+                setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#FFB454")),3,9,33)
+            }
+            textSize = 19f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(0,0,dp(8),0)
+        }
+        statusRow.addView(brand)
         statusText = TextView(this)
         statusText.text = "Not connected"
-        statusText.textSize = 16f
+        statusText.textSize = 12f
+        statusText.gravity = Gravity.CENTER
+        statusText.maxLines = 2
         statusRow.addView(statusText, LinearLayout.LayoutParams(0, WRAP, 1f))
         connectButton = Button(this)
         connectButton.text = "Connect"
@@ -230,7 +250,8 @@ class MainActivity : Activity(), DeviceLink.Listener {
     private fun showPage(index: Int) {
         for (i in pages.indices) {
             pages[i].visibility = if (i == index) View.VISIBLE else View.GONE
-            tabs[i].alpha = if (i == index) 1f else 0.55f
+            tabs[i].setTextColor(Color.parseColor(if(i==index) "#FFB454" else "#AAB4C0"))
+            tabs[i].background = panel(if(i==index) "#30251B" else "#13171C",10)
         }
         if (::controlPage.isInitialized) controlPage.setActive(index == 1)
         if (::toolsPage.isInitialized) toolsPage.setActive(index == 3)
@@ -241,11 +262,39 @@ class MainActivity : Activity(), DeviceLink.Listener {
         page.orientation = LinearLayout.VERTICAL
         page.setPadding(dp(8), 0, dp(8), dp(4))
 
-        readout = TextView(this)
-        readout.textSize = 22f
+        val compact = resources.configuration.screenHeightDp < 540
+        val metrics = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = panel()
+            setPadding(dp(14),dp(if(compact) 3 else 12),dp(14),dp(if(compact) 2 else 10))
+        }
+        val stats = LinearLayout(this)
+        fun metric(title:String): TextView {
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(TextView(this).apply {
+                text = title
+                textSize = 13f
+                setTextColor(Color.parseColor("#AAB4C0"))
+            })
+            stats.addView(col,LinearLayout.LayoutParams(0,WRAP,1f))
+            return TextView(this).also { col.addView(it) }
+        }
+        readout = metric("Tip temperature")
+        setValue = metric("Setpoint")
+        setValue.text = "—"
+        setValue.setTextColor(Color.parseColor("#82C7FF"))
+        setValue.textSize = if(compact) 19f else 24f
+        setValue.setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+        readout.setTextColor(Color.parseColor("#FFB454"))
+        readout.setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+        readout.maxLines = 1
+        readout.setAutoSizeTextTypeUniformWithConfiguration(15,if(compact) 21 else 33,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        metrics.addView(stats)
+        page.addView(metrics)
+
         readout.text = "No data"
         readout.setPadding(dp(4), dp(4), dp(4), dp(4))
-        page.addView(readout)
+
 
         // heater power: 100% is the heater on all the time
         val powerRow = LinearLayout(this)
@@ -253,12 +302,13 @@ class MainActivity : Activity(), DeviceLink.Listener {
         powerRow.gravity = Gravity.CENTER_VERTICAL
         powerRow.setPadding(dp(4), 0, dp(4), dp(4))
         val powerLabel = TextView(this)
-        powerLabel.text = "Heater"
-        powerLabel.textSize = 16f
+        powerLabel.text = "Heater duty"
+        powerLabel.setTextColor(Color.parseColor("#AAB4C0"))
+        powerLabel.textSize = 13f
         powerRow.addView(powerLabel)
         powerBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         powerBar.max = 100
-        powerBar.progressTintList = ColorStateList.valueOf(Color.rgb(255, 193, 7))
+        powerBar.progressTintList = ColorStateList.valueOf(Color.rgb(103, 216, 189))
         val barParams = LinearLayout.LayoutParams(0, dp(14), 1f)
         barParams.setMargins(dp(10), 0, dp(10), 0)
         powerRow.addView(powerBar, barParams)
@@ -269,10 +319,12 @@ class MainActivity : Activity(), DeviceLink.Listener {
         powerText.gravity = Gravity.END
         powerText.text = "—"
         powerRow.addView(powerText)
-        page.addView(powerRow)
+        powerText.setTextColor(Color.parseColor("#67D8BD"))
+        metrics.addView(powerRow)
 
         chart = ChartView(this)
-        page.addView(chart, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        chart.background = panel()
+        page.addView(chart, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin=dp(8) })
 
         val grid = GridLayout(this)
         grid.columnCount = 5
@@ -291,7 +343,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
             }
             grid.addView(chip)
         }
-        page.addView(grid)
+        page.addView(android.widget.HorizontalScrollView(this).apply { addView(grid) })
 
         val buttons = LinearLayout(this)
         buttons.orientation = LinearLayout.HORIZONTAL
@@ -522,7 +574,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
             }
             v.minWidth = 0
             v.minimumWidth = 0
-            if (v.tag == "tab") v.setPadding(dp(6), dp(4), dp(6), dp(4)) else v.setPadding(dp(8), dp(4), dp(8), dp(4))
+            if (v.tag == "tab") v.setPadding(dp(2), dp(4), dp(2), dp(4)) else v.setPadding(dp(8), dp(4), dp(8), dp(4))
             if (v.tag != "multiline" && v.text.length <= 12) v.maxLines = 1
         }
         if (v is ViewGroup) for (i in 0 until v.childCount) spaceButtons(v.getChildAt(i))
@@ -700,7 +752,10 @@ class MainActivity : Activity(), DeviceLink.Listener {
     // ------------------------------------------------------------------ device events
 
     override fun onConnection(connected: Boolean, text: String) {
-        statusText.text = text
+        statusText.text = if (connected) "● Live" else text
+        statusText.setTextColor(Color.parseColor(if (connected) "#67D8BD" else "#AAB4C0"))
+        statusText.background = panel(if (connected) "#10312C" else "#191E24",18)
+        statusText.setPadding(dp(3),dp(5),dp(3),dp(5))
         connectButton.visibility = if (connected) View.GONE else View.VISIBLE
         updateBtButton()
         if (connected) {
@@ -716,6 +771,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
             toolsPage.onDisconnected()
             pidTools.onDisconnected()
             dashboard.showNoData()
+            setValue.text = "—"
             readout.text = "No data"
             powerBar.progress = 0
             powerText.text = "\u2014"
@@ -775,10 +831,10 @@ class MainActivity : Activity(), DeviceLink.Listener {
             )
         )
         if (++sampleCount % 5 == 0) {
-            readout.text = if (noTip) String.format(Locale.US, "Set %.0f\u00B0C    No tip", s.set)
-                           else String.format(Locale.US, "Set %.0f\u00B0C    Actual %.0f\u00B0C", s.set, s.temp)
+            setValue.text = String.format(Locale.US,"%.0f °C",s.set)
+            readout.text = if(noTip) "No tip" else String.format(Locale.US,"%.1f °C",s.temp)
             powerBar.progress = Math.round(power)
-            powerText.text = String.format(Locale.US, "%.0f%%", power)
+            powerText.text = String.format(Locale.US, "%.1f%%", power)
         }
     }
 
