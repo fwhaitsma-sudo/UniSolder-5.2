@@ -11,6 +11,8 @@
 #include "BluetoothSerial.h"
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_ota_ops.h>
+#include <mbedtls/sha256.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
 
@@ -82,7 +84,119 @@ static void drainStation() {
   if (!wifiActive()) { while (Serial2.available()) Serial2.read(); return; }
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
+// A paired, PIN-unlocked phone authorizes one exact file for 3 minutes.
+static const char bridgeVersion[] = "US52C-OTA-1.0";
+static uint8_t expectedHash[32];
+static bool armed=false, writing=false, installed=false;
+static uint32_t armedAt=0, rebootAt=0;
+static esp_ota_handle_t otaHandle;
+static const esp_partition_t *targetSlot=nullptr;
+static size_t received=0;
+static mbedtls_sha256_context digest;
+static bool authorized() {
+  return armed && unlocked && SerialBT.hasClient() && millis()-armedAt < 180000;
+}
+static void cancelUpload() {
+  if (writing) {
+    esp_ota_abort(otaHandle);
+    mbedtls_sha256_free(&digest);
+    writing=false;
+  }
+  armed=false;
+}
+static bool authorizeFile(const char *hex) {
+  cancelUpload();
+  if (strlen(hex)!=64 || !wifiActive() || WiFi.status()!=WL_CONNECTED || installed) return false;
+  const char *digits="0123456789abcdef";
+  for (int i=0;i<32;i++) {
+    const char *a=strchr(digits,hex[i*2]), *b=strchr(digits,hex[i*2+1]);
+    if (!a || !b) return false;
+    expectedHash[i]=(a-digits)*16+(b-digits);
+  }
+  armedAt=millis();
+  armed=true;
+  return true;
+}
+static void uploadChunk() {
+  HTTPUpload &u=web.upload();
+  if (!authorized()) { cancelUpload(); return; }
+  if (u.status==UPLOAD_FILE_START) {
+    targetSlot=esp_ota_get_next_update_partition(nullptr);
+    if (writing || !targetSlot || u.name!="firmware" || !u.filename.endsWith(".bin") ||
+        u.filename.endsWith(".merged.bin")) { cancelUpload(); return; }
+    received=0;
+    return;
+  }
+  if (u.status==UPLOAD_FILE_WRITE) {
+    if (!targetSlot || !u.currentSize || received+u.currentSize>targetSlot->size) { cancelUpload(); return; }
+    if (!writing) {
+      if (u.buf[0]!=0xe9 || esp_ota_begin(targetSlot,OTA_WITH_SEQUENTIAL_WRITES,&otaHandle)!=ESP_OK) {
+        cancelUpload(); return;
+      }
+      writing=true;
+      mbedtls_sha256_init(&digest);
+      if (mbedtls_sha256_starts(&digest,0)) { cancelUpload(); return; }
+    }
+    if (mbedtls_sha256_update(&digest,u.buf,u.currentSize) ||
+        esp_ota_write(otaHandle,u.buf,u.currentSize)!=ESP_OK) { cancelUpload(); return; }
+    received+=u.currentSize;
+    return;
+  }
+  if (u.status!=UPLOAD_FILE_END || !writing) { cancelUpload(); return; }
+  uint8_t actual[32];
+  if (mbedtls_sha256_finish(&digest,actual) || memcmp(actual,expectedHash,32) ||
+      received!=u.totalSize || !authorized()) { cancelUpload(); return; }
+  mbedtls_sha256_free(&digest);
+  writing=armed=false;
+  if (esp_ota_end(otaHandle)==ESP_OK && esp_ota_set_boot_partition(targetSlot)==ESP_OK) {
+    installed=true;
+    rebootAt=millis();
+  }
+}
+static void otaRoutes() {
+  web.on("/update",HTTP_GET,[](){
+    web.sendHeader("Cache-Control","no-store");
+    if (!authorized()) { web.send(403,"text/plain","Select the OTA binary in the Bluetooth app first."); return; }
+    web.send(200,"text/html",R"WEB(<meta name="viewport" content="width=device-width,initial-scale=1"><h2>UniSolder ESP32 update</h2>Keep power on and Bluetooth connected. Select the same OTA file.<form method="post" enctype="multipart/form-data"><input type="file" name="firmware" accept=".bin" required><button>Install and restart</button></form>)WEB");
+  });
+  web.on("/update",HTTP_POST,[](){
+    cancelUpload();
+    web.send(installed?200:403,"text/plain",installed?"Verified. Restarting bridge.":"Rejected. Authorize the correct OTA file again.");
+  },uploadChunk);
+}
+
+static bool scanning=false;
+static int scanIndex=0;
+static uint32_t scanAt=0;
+static void finishScan() {
+  scanning=false;
+  WiFi.scanDelete();
+  if (!wifiActive()) WiFi.mode(WIFI_OFF);
+}
+static void scanTick() {
+  if (!scanning) return;
+  if (!unlocked) { finishScan(); return; }
+  int n=WiFi.scanComplete();
+  if (n==WIFI_SCAN_RUNNING && millis()-scanAt<15000) return;
+  uint8_t f[66]={0x7e,0xfe,'W','S'};
+  while (scanIndex<n) {
+    int i=scanIndex++;
+    String name=WiFi.SSID(i);
+    if (!name.length() || name.length()>32) continue;
+    f[4]=1;
+    f[5]=(int8_t)WiFi.RSSI(i);
+    f[6]=(uint8_t)WiFi.encryptionType(i);
+    f[7]=name.length();
+    memcpy(f+8,name.c_str(),name.length());
+    break;
+  }
+  if (!f[4]) { f[4]=n<0?3:2; finishScan(); }
+  f[65]=crc8(f+1);
+  SerialBT.write(f,sizeof(f));
+}
+
 static void wifiSetup() {
+  otaRoutes();
   WiFi.persistent(false);
 
   web.on("/api/status", HTTP_GET, []() {
@@ -95,7 +209,7 @@ static void wifiSetup() {
     web.send(200, "application/json", json);
   });
   web.on("/", HTTP_GET, []() {
-    web.send(200, "text/html", R"HTML(<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniSolder</title><style>body{font:20px system-ui;max-width:32rem;margin:3rem auto;padding:1rem}strong{font-size:3rem}</style><h1>UniSolder</h1><p id="status">Waiting for telemetry</p><strong id="temp">--</strong><p id="set"></p><script>async function update(){try{const r=await fetch('/api/status',{cache:'no-store'});const d=await r.json();document.getElementById('status').textContent=d.valid?'Live':'No fresh data';document.getElementById('temp').textContent=d.valid?d.temperature+' °C':'--';document.getElementById('set').textContent=d.valid?'Setpoint: '+d.setpoint+' °C | Duty: '+d.duty+'%':'';}catch(e){document.getElementById('status').textContent='Disconnected';document.getElementById('temp').textContent='--';document.getElementById('set').textContent='';}setTimeout(update,1000)}update()</script>)HTML");
+    web.send(200, "text/html", R"HTML(<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>UniSolder</title><style>body{font:20px system-ui;max-width:32rem;margin:3rem auto;padding:1rem}strong{font-size:3rem}</style><h1>UniSolder</h1><a href="/update">Firmware update</a><p id="status">Waiting for telemetry</p><strong id="temp">--</strong><p id="set"></p><script>async function update(){try{const r=await fetch('/api/status',{cache:'no-store'});const d=await r.json();document.getElementById('status').textContent=d.valid?'Live':'No fresh data';document.getElementById('temp').textContent=d.valid?d.temperature+' °C':'--';document.getElementById('set').textContent=d.valid?'Setpoint: '+d.setpoint+' °C | Duty: '+d.duty+'%':'';}catch(e){document.getElementById('status').textContent='Disconnected';document.getElementById('temp').textContent='--';document.getElementById('set').textContent='';}setTimeout(update,1000)}update()</script>)HTML");
   });
 }
 static void wifiLoop() {
@@ -163,6 +277,8 @@ static void sendNetworkStatus() {
     IPAddress ip = WiFi.localIP();
     for (int i=0;i<4;i++) f[5+i] = ip[i];
   }
+  memcpy(f+9,bridgeVersion,sizeof(bridgeVersion));
+  f[32]=authorized();
   f[65] = crc8(f+1);
   SerialBT.write(f,sizeof(f));
   replyPending = false;
@@ -199,7 +315,21 @@ static void handleControl() {
   ctrl[ctrlLen] = 0;
   ctrlLen = 0;
   if (!strncmp(ctrl,"WIFI:",5)) {
-    configError = !configureNetwork(ctrl+5);
+    if (!strcmp(ctrl+5,"SCAN")) {
+      if (scanning) finishScan();
+      WiFi.mode(WIFI_STA);
+      WiFi.scanDelete();
+      WiFi.scanNetworks(true,false,false,200);
+      scanIndex=0;
+      scanning=true;
+      scanAt=millis();
+      return;
+    }
+    if (!strncmp(ctrl+5,"OTA:",4)) configError=!authorizeFile(ctrl+9);
+    else {
+      if (strcmp(ctrl+5,"STATUS")) cancelUpload();
+      configError = !configureNetwork(ctrl+5);
+    }
     memset(ctrl,0,sizeof(ctrl));
     replyPending = true;
     return;
@@ -238,6 +368,7 @@ void setup() {
 void loop() {
   bool client = SerialBT.hasClient();
   if (client != hadClient) {                             // a phone connected or left: lock again, drop old bytes
+    cancelUpload();
     hadClient = client;
     replyPending = false;
     unlocked = false;
@@ -288,7 +419,10 @@ void loop() {
     keepAt = millis();
   }
   if (replyPending && unlocked && (!rxCount || millis()-rxAt > 200)) sendNetworkStatus();
-  wifiLoop();
+  if (scanning && (!unlocked || !rxCount || millis()-rxAt>200)) scanTick();
+  if (armed && !authorized()) cancelUpload();
+  if (installed && millis()-rebootAt>1000) ESP.restart();
+  if (!installed) wifiLoop();
   digitalWrite(2, (client && unlocked) ? HIGH : LOW);
   delay(1);
 }
