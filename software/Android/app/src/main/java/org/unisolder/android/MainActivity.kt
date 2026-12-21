@@ -655,7 +655,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
             })
         }
         action("Private Wi-Fi dashboard") {
-            PrivateMonitor(this,link).show()
+            PrivateMonitor(this, link, toolsPage, controlPage) { monitorSample }.show()
         }
         action("Scan networks") {
             state.text = "Scanning on ESP32…"
@@ -798,16 +798,20 @@ class MainActivity : Activity(), DeviceLink.Listener {
     }
 
     private fun resetTip() {
+        monitorSample = null
         tipOut = false
         lastTemp = Float.NaN
         calm = 0
         chart.notice = null
     }
 
+    private var monitorSample: Triple<Long, Sample, Boolean>? = null
+
     override fun onLive(s: Sample) {
         // duty 512 = heater on all the time
         val power = (s.duty * 100f / 512f).coerceIn(0f, 100f)
         val noTip = tipAbsent(s.temp)
+        monitorSample = Triple(android.os.SystemClock.elapsedRealtime(), s, noTip)
         chart.notice = if (noTip) "No tip" else null
         if (!noTip) {
             toolsPage.onSample(s, power)
