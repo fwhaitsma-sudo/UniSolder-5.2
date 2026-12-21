@@ -240,12 +240,12 @@ class BtLink {
         }
     }
 
-    fun privateGrant(): ByteArray {
+    fun privateGrant(viewPair:Boolean=false): ByteArray {
         check(connected && !otaActive())
         wifiReplies.clear()
-        check(writeText("#PRIVATE\n"))
+        check(writeText(if(viewPair)"#VIEWPAIR\n" else "#PRIVATE\n"))
         val p = wifiReplies.poll(4,TimeUnit.SECONDS) ?: error("No bridge reply")
-        check(p[3].toInt()==3 && p.sliceArray(32..63).any { it.toInt()!=0 })
+        check(p[3].toInt()==3 && (p[30].toInt()==0x56)==viewPair && (32..63).any { p[it].toInt()!=0 })
         return p
     }
 
@@ -257,6 +257,7 @@ class BtLink {
         val p = wifiReplies.poll(4, TimeUnit.SECONDS) ?: return "No reply. Check the ESP32 firmware and refresh."
         val version = String(p, 8, 22, Charsets.US_ASCII).substringBefore('\u0000')
         val prefix = if (version.isEmpty()) "" else "Bridge $version\n"
+        if(command=="VIEWOFF")return if(p[30].toInt()==0x52)"Viewer revoked" else "Revocation not confirmed. Check firmware 1.5a."
         if (command.startsWith("OTA:")) {
             if (p[31].toInt() != 1) return "Update not authorized. Check Wi-Fi and firmware."
             if (session == null || socket !== session || !alive) return "Bluetooth disconnected"
