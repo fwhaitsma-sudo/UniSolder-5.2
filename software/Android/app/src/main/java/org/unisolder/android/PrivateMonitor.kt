@@ -110,14 +110,19 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         val set=d.getDouble("setpoint").toFloat()
         val duty=d.getDouble("duty").toFloat().coerceIn(0f,100f)
         val absent=aux?.third==true || temp !in 1f..480f
-        val bt=aux?.second?.takeUnless { absent }
+        val diag=d.optJSONArray("diag")?.takeIf{it.length()==6}
+        val extra=if(absent)null else if(diag!=null) Sample(
+            set,temp,diag.optInt(0)*0.5f,diag.optInt(1)*0.5f,duty*5.12f,
+            if(diag.optInt(4)!=0)100f else 0f,0f,diag.optInt(3)*0.5f,
+            diag.optInt(2).toShort().toInt()/10f,diag.optInt(5)-2048f
+        ) else aux?.second
         if(SystemClock.elapsedRealtime()-now>=1200){ offline("Waiting for fresh data…"); return }
         last=now
         change.isEnabled=!absent && !paused && set>0 && mayControl()
         status.text=if(paused)"Paused" else if(readOnly)"View only" else "● Wi-Fi"
         status.setTextColor(if(paused)amber else mint)
-        info.text=String.format(Locale.US,"TLS  ·  %d dBm  ·  %.1f Hz (5 s)\nInterval %d ms  ·  Max %d ms  ·  Gaps >500 ms: %d\nWi-Fi: Set, Temp, Power\nBluetooth: other traces and recording%s",
-            d.optInt("rssi"),hz,interval,worst,gaps,if(aux==null)" (waiting)" else "")
+        info.text=String.format(Locale.US,"TLS  ·  %d dBm  ·  %.1f Hz (5 s)\nInterval %d ms  ·  Max %d ms  ·  Gaps >500 ms: %d\n%s",
+            d.optInt("rssi"),hz,interval,worst,gaps,if(diag!=null)"Wi-Fi: all nine traces" else "Wi-Fi: Set, Temp, Power · other traces via BT")
         message(note)
         if(paused)return
         actual.text=if(absent)"No tip" else String.format(Locale.US,"%.1f °C",temp)
@@ -126,14 +131,14 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         bar.progress=(duty*10).toInt()
         chart.notice=if(absent)"No tip" else null
         val missing=Float.NaN
-        if(bt!=null){
-            if(refAdc.isNaN()){refAdc=bt.adc;refWs=bt.ws0}
-            refAdc+=(bt.adc-refAdc)*0.01f
-            refWs+=(bt.ws0-refWs)*0.01f
+        if(extra!=null){
+            if(refAdc.isNaN()){refAdc=extra.adc;refWs=extra.ws0}
+            refAdc+=(extra.adc-refAdc)*0.01f
+            refWs+=(extra.ws0-refWs)*0.01f
         } else refAdc=missing
         chart.add(floatArrayOf(set,if(absent)missing else temp,duty*5f,
-            bt?.pidInput?:missing,bt?.avg?:missing,bt?.let{250f+(it.adc-refAdc)*8f}?:missing,
-            bt?.resistance?:missing,bt?.let{250f+(it.ws0-refWs)}?:missing,bt?.power?:missing),now)
+            extra?.pidInput?:missing,extra?.avg?:missing,extra?.let{250f+(it.adc-refAdc)*8f}?:missing,
+            extra?.resistance?:missing,extra?.let{250f+(it.ws0-refWs)}?:missing,extra?.power?:missing),now)
     }
 
     fun show() {
