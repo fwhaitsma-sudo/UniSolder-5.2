@@ -26,6 +26,18 @@ jobs:
           arduino-cli lib install "WebSockets@2.6.1"
       - name: Compile bridge with two OTA slots
         run: arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir out software/esp32/UniSolderBridge
+      - name: Record ESP32 crash decoding metadata
+        run: |
+          cfg=$(find "$HOME/.arduino15" -path '*/esp32/include/config/sdkconfig.h' -print -quit)
+          if [ -n "$cfg" ]; then grep -E 'COREDUMP|MBEDTLS_DYNAMIC|MBEDTLS_SSL_.*CONTENT_LEN' "$cfg" || true; fi
+          nm=$(find "$HOME/.arduino15" -name xtensa-esp32-elf-nm -print -quit)
+          if [ -n "$nm" ]; then "$nm" -n -C out/UniSolderBridge.ino.elf > symbols.txt; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniSolder-bridge-symbols
+          path: |
+            symbols.txt
+            out/*.elf
       - uses: actions/upload-artifact@v4
         with:
           name: UniSolder-ESP32-USB
