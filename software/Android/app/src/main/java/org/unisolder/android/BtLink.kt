@@ -122,7 +122,9 @@ class BtLink {
                     if (n - i < FRAME) break
                     val p = acc.copyOfRange(i + 1, i + 65)
                     if (crc(p) == acc[i + 65]) {
-                        frames.offer(p)
+                        if (p[0].toInt() == -2 && p[1].toInt() == 87 && p[2].toInt() == 70) {
+                            wifiReplies.offer(p)
+                        } else frames.offer(p)
                         i += FRAME
                     } else {
                         i++     // a 0x7E inside data or noise: look for the next start byte
@@ -186,6 +188,21 @@ class BtLink {
         val p = frames.poll(timeoutMs.toLong(), TimeUnit.MILLISECONDS) ?: return -1
         System.arraycopy(p, 0, buf, 0, 64)
         return 64
+    }
+
+    private val wifiReplies = LinkedBlockingQueue<ByteArray>(4)
+
+    fun wifiRequest(command: String): String {
+        wifiReplies.clear()
+        if (!connected || !writeText("#WIFI:" + command + "\n")) return "Bluetooth disconnected"
+        val p = wifiReplies.poll(4, TimeUnit.SECONDS) ?: return "No reply. Check the ESP32 firmware and refresh."
+        return when (p[3].toInt()) {
+            0 -> "No network saved"
+            1 -> "Wi-Fi off • network saved"
+            2 -> "Connecting • refresh in a few seconds. Check credentials if this persists."
+            3 -> "Connected • http://" + (4..7).joinToString(".") { (p[it].toInt() and 255).toString() } + "/"
+            else -> "Request failed. Check saved network and credentials."
+        }
     }
 
     private fun crc(d: ByteArray): Byte {
