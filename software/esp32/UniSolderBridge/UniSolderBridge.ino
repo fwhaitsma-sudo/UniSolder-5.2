@@ -11,13 +11,16 @@
 #include "BluetoothSerial.h"
 #include <Preferences.h>
 #include <WiFi.h>
-#include <WebSocketsServer.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/platform_util.h>
+#include <lwip/sockets.h>
+#include <fcntl.h>
 #include <atomic>
 #include <esp_timer.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
 #include <WebServer.h>
-#include <ESPmDNS.h>
+
 
 
 static const char *BT_NAME = "UniSolder";
@@ -44,7 +47,7 @@ static unsigned long lockStart = 0;
 
 // Read-only observer of station frames. Never forwards HTTP commands to UART.
 static WebServer web(80);
-static bool webStarted = false, mdnsStarted = false;
+static bool webStarted = false;
 static struct { char ssid[33]; char key[64]; uint8_t enabled; } network = {};
 static bool wifiActive() { return network.enabled && network.ssid[0]; }
 static bool replyPending = false, configError = false;
@@ -89,7 +92,7 @@ static void drainStation() {
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
 // A paired, PIN-unlocked phone authorizes one exact file for 3 minutes.
-static const char bridgeVersion[] = "US52C-OTA-1.2";
+static const char bridgeVersion[] = "US52C-OTA-1.3";
 static uint8_t expectedHash[32];
 static bool armed=false, writing=false, installed=false;
 static uint32_t armedAt=0, rebootAt=0;
@@ -209,190 +212,173 @@ static void formatStatus(char *json) {
       unlocked && SerialBT.hasClient()?"true":"false",(int)WiFi.RSSI(),data);
 }
 
-// Keep socket writes off the Bluetooth/UART loop. A slow connection gets
-// the most recent sample, without building an unbounded queue.
-static QueueHandle_t streamQueue=nullptr;
-static std::atomic<bool> streaming(false);
-static void streamWorker(void *) {
-  static WebSocketsServer ws(81);
-  bool running=false;
-  char message[320];
-  for (;;) {
-    if (!streaming.load()) {
-      if (running) { ws.close(); running=false; }
-      vTaskDelay(pdMS_TO_TICKS(40));
-      continue;
+// Port 8443 exists only during an explicitly requested SPP session.
+// The TLS worker owns its socket; the loop alone can touch the PIC UART.
+struct Grant { uint32_t id; uint8_t key[32]; };
+struct Request { uint32_t id, at; uint16_t degrees; };
+static QueueHandle_t grants=nullptr, commands=nullptr, samples=nullptr;
+static std::atomic<uint32_t> sessionId(0);
+static uint32_t issued=0, issuedAt=0, confirmAt=0;
+static int confirmed=0;
+static bool privateReply=false;
+static void revokeSession() {
+  sessionId.store(0);
+  confirmed=0;
+  privateReply=false;
+}
+static int tlsRandom(void*,unsigned char *p,size_t n) {
+  esp_fill_random(p,n); return 0;
+}
+static int tlsTx(void *ctx,const unsigned char *p,size_t n) {
+  int rc=send(*(int*)ctx,p,n,MSG_DONTWAIT);
+  return rc<0 && (errno==EAGAIN || errno==EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_WRITE : rc;
+}
+static int tlsRx(void *ctx,unsigned char *p,size_t n) {
+  int rc=recv(*(int*)ctx,p,n,MSG_DONTWAIT);
+  return rc<0 && (errno==EAGAIN || errno==EWOULDBLOCK) ? MBEDTLS_ERR_SSL_WANT_READ : rc;
+}
+static bool pendingIO(int rc) {
+  return rc==MBEDTLS_ERR_SSL_WANT_READ || rc==MBEDTLS_ERR_SSL_WANT_WRITE;
+}
+static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
+  mbedtls_ssl_context ssl;
+  mbedtls_ssl_init(&ssl);
+  bool ok=false;
+  if (!mbedtls_ssl_setup(&ssl,config)) {
+    mbedtls_ssl_set_bio(&ssl,&fd,tlsTx,tlsRx,nullptr);
+    uint32_t start=millis();
+    while(sessionId.load()==id && millis()-start<6000) {
+      int rc=mbedtls_ssl_handshake(&ssl);
+      if(!rc){ok=true;break;}
+      if(!pendingIO(rc)) break;
+      delay(5);
     }
-    if (!running) { ws.begin(); running=true; }
-    ws.loop();
-    if (xQueueReceive(streamQueue,message,0)==pdTRUE) ws.broadcastTXT(message);
-    vTaskDelay(pdMS_TO_TICKS(5));
+    char msg[320]; uint8_t input[2]; size_t got=0;
+    uint32_t lastInput=millis();
+    while(ok && sessionId.load()==id && millis()-lastInput<8000) {
+      int rc=mbedtls_ssl_read(&ssl,input+got,2-got);
+      if(rc>0) {
+        got+=rc;
+        if(got==2) {
+          got=0; lastInput=millis();
+          uint16_t t=(uint16_t(input[0])<<8)|input[1];
+          if(t) {
+            if(t<100 || t>400) break;
+            Request req={id,lastInput,t};
+            xQueueOverwrite(commands,&req);
+          }
+        }
+      } else if(!pendingIO(rc)) break;
+      if(xQueueReceive(samples,msg,pdMS_TO_TICKS(10))==pdTRUE) {
+        size_t n=strlen(msg);msg[n++]='\n';
+        uint32_t begin=millis();
+        do {
+          rc=mbedtls_ssl_write(&ssl,(unsigned char*)msg,n);
+          if(!pendingIO(rc))break;
+          delay(5);
+        }while(sessionId.load()==id && millis()-begin<1800);
+        if(rc!=(int)n) break;
+      }
+    }
+  }
+  mbedtls_ssl_free(&ssl);
+  return ok;
+}
+static void privateWorker(void*) {
+  Grant g;
+  const int suites[]={MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256,0};
+  const unsigned char identity[]="UniSolder";
+  for(;;) {
+    if(xQueueReceive(grants,&g,portMAX_DELAY)!=pdTRUE) continue;
+
+    if(!g.id || g.id!=sessionId.load()) continue;
+    mbedtls_ssl_config cfg;
+    mbedtls_ssl_config_init(&cfg);
+    int rc=mbedtls_ssl_config_defaults(&cfg,MBEDTLS_SSL_IS_SERVER,MBEDTLS_SSL_TRANSPORT_STREAM,MBEDTLS_SSL_PRESET_DEFAULT);
+    mbedtls_ssl_conf_rng(&cfg,tlsRandom,nullptr);
+    mbedtls_ssl_conf_ciphersuites(&cfg,suites);
+    mbedtls_ssl_conf_max_tls_version(&cfg,MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_min_tls_version(&cfg,MBEDTLS_SSL_VERSION_TLS1_2);
+    if(!rc)rc=mbedtls_ssl_conf_psk(&cfg,g.key,sizeof(g.key),identity,sizeof(identity)-1);
+    mbedtls_platform_zeroize(g.key,sizeof(g.key));
+    int server=rc?-1:socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+    if(server>=0) {
+      sockaddr_in addr={};addr.sin_family=AF_INET;addr.sin_port=htons(8443);
+      int yes=1;setsockopt(server,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
+      if(!bind(server,(sockaddr*)&addr,sizeof(addr)) && !listen(server,1) && fcntl(server,F_SETFL,O_NONBLOCK)==0) {
+        uint32_t start=millis();
+        while(sessionId.load()==g.id && millis()-start<20000) {
+          int peer=accept(server,nullptr,nullptr);
+          if(peer<0){delay(25);continue;}
+          setsockopt(peer,IPPROTO_TCP,TCP_NODELAY,&yes,sizeof(yes));
+          bool done=servePeer(peer,g.id,&cfg);
+          ::close(peer);
+          if(done)break;
+          delay(250);
+        }
+      }
+      ::close(server);
+    }
+    mbedtls_ssl_config_free(&cfg);
+    uint32_t old=g.id; sessionId.compare_exchange_strong(old,0);
   }
 }
-static void publishStatus() {
-  if (!streamQueue) return;
-  static uint32_t lastSeq=0, sentAt=0;
-  uint32_t elapsed=millis()-sentAt;
-  if (elapsed<90 || (sampleSeq==lastSeq && elapsed<1000)) return;
-  char message[320]={};
-  formatStatus(message);
-  xQueueOverwrite(streamQueue,message);
-  sentAt=millis();
-  lastSeq=sampleSeq;
+static void sendGrant(uint8_t *f) {
+  revokeSession();
+  if(!grants || pin.length()!=8 || armed || WiFi.status()!=WL_CONNECTED) { f[4]=4;return; }
+  xQueueReset(samples);xQueueReset(commands);
+  Grant g={};g.id=++issued;
+  esp_fill_random(g.key,32);
+  memcpy(f+33,g.key,32);
+  issuedAt=millis();
+  sessionId.store(g.id);
+  xQueueOverwrite(grants,&g);
+  mbedtls_platform_zeroize(g.key,sizeof(g.key));
+}
+static void privateTick() {
+  if(!sessionId.load())return;
+  if(!unlocked || !SerialBT.hasClient() || armed || WiFi.status()!=WL_CONNECTED || millis()-issuedAt>=1800000) {
+    revokeSession();return;
+  }
+  static uint32_t sent=0,seq=0;
+  if(millis()-sent>=90 && (seq!=sampleSeq || millis()-sent>=1000)){
+    char json[320]={};formatStatus(json);
+    xQueueOverwrite(samples,json);
+    sent=millis();seq=sampleSeq;
+  }
+  Request req;
+  if(!frameLeft && !inCtrl && !SerialBT.available() && xQueueReceive(commands,&req,0)==pdTRUE) {
+    if(req.id!=sessionId.load() || millis()-req.at>500 || req.degrees!=confirmed ||
+       millis()-confirmAt>4000 || !haveSample || millis()-sampleAt>500 || setTemp<=0) return;
+    confirmed=0;
+    uint8_t f[66]={0x7e,0x11,(uint8_t)req.degrees,(uint8_t)(req.degrees>>8)};
+    f[65]=crc8(f+1); Serial2.write(f,66);
+  }
 }
 
 static void wifiSetup() {
-  otaRoutes();
-  streamQueue=xQueueCreate(1,320);
-  if (streamQueue && xTaskCreate(streamWorker,"ws",6144,nullptr,1,nullptr)!=pdPASS) {
-    vQueueDelete(streamQueue);
-    streamQueue=nullptr;
-  }
   WiFi.persistent(false);
-
-  web.on("/api/status", HTTP_GET, []() {
-    web.sendHeader("Cache-Control", "no-store");
-    char json[320];
-    formatStatus(json);
-    web.send(200,"application/json",json);
-  });
-  web.on("/",HTTP_GET,[](){
-    web.sendHeader("Cache-Control","no-store");
-    web.send_P(200,"text/html; charset=utf-8",R"HTML(<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>UniSolder · Monitor</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#090b0e;color:#f5f6f7;font:15px system-ui,sans-serif;font-variant-numeric:tabular-nums;color-scheme:dark}
-main{width:min(100%,960px);margin:auto;padding:16px}
-header,.row,footer,summary{display:flex;align-items:center;justify-content:space-between;gap:8px}
-header{margin:4px 0 20px}b{font-size:21px;letter-spacing:-.7px}b span,.gold{color:#ffb454}
-#status{margin-left:auto;font-size:13px;border-radius:20px;padding:5px 11px;background:#282c33}
-#status.live{background:#10312c;color:#68e0bc}
-details{position:relative}summary{cursor:pointer;min-height:40px;padding:0 10px;background:#191e24;border-radius:10px;font-size:13px}summary::-webkit-details-marker{display:none}
-aside{position:absolute;z-index:2;right:0;top:46px;background:#222933;padding:18px;border-radius:12px;width:245px;box-shadow:0 12px 30px #0009}
-a{color:#7edcff}p{margin:10px 0;color:#c4cbd3}
-section{min-width:0;background:#13171c;border:1px solid #252a32;border-radius:18px;margin:12px 0;padding:18px}
-small,footer,aside,.key{font-size:13px;color:#aab4c0}strong{font-size:clamp(23px,5vw,36px);display:block;font-weight:550;letter-spacing:-1px}
-#temp{font-size:clamp(54px,14vw,86px);letter-spacing:-3px;line-height:1.16;color:#ffb454;margin:4px 0 18px}
-.metrics{display:grid;grid-template-columns:1fr 1fr;gap:20px;border-top:1px solid #30353c;padding-top:14px}
-meter{width:100%}#bar{height:5px;background:#323740;border-radius:4px;margin-top:8px;overflow:hidden}#fill{width:0;height:100%;background:#67d8bd}
-h2{font-size:16px;font-weight:550;margin:0}.key{display:flex;gap:18px;margin:10px 0}.blue{color:#82c7ff}
-canvas{display:block;width:100%;height:175px}#power{height:100px;margin-top:12px}
-footer{flex-wrap:wrap;padding:6px 3px}footer span{white-space:nowrap}#info{border-top:1px solid #272e37;margin-top:8px;padding-top:14px}
-@media(min-width:730px){main{padding:30px}.grid{display:grid;grid-template-columns:35% 1fr;gap:16px}.hero{grid-row:span 2;display:flex;flex-direction:column;justify-content:center}.metrics{grid-template-columns:1fr}#temp{font-size:clamp(44px,6.1vw,58px)}section{margin:0}footer{margin-top:14px}}
-@media(max-width:370px){main{padding:10px}section{padding:13px}b{font-size:18px}}
-</style>
-<main><header><b>Uni<span>Solder</span></b><span id="status">Waiting</span><details><summary>Settings</summary><aside>ESP32 bridge<p>Authorize the OTA file over Bluetooth in the Android app first.</p><a href="/update">Firmware update →</a></aside></details></header>
-<div class="grid">
-<section class="hero"><small>Tip temperature</small><strong id="temp">—</strong>
-<div class="metrics"><div><small>Setpoint</small><strong id="set">—</strong></div>
-<div><small>Heater duty</small><strong id="duty">—</strong><div id="bar"><div id="fill"></div></div></div></div></section>
-<section><div class="row"><h2>Temperature</h2><small>60 s · °C</small></div>
-<div class="key"><span class="gold">━ Tip</span><span class="blue">┄ Setpoint</span></div><canvas id="heat" aria-label="Tip and setpoint history"></canvas></section>
-<section><div class="row"><h2>Heater duty</h2><small>60 s · %</small></div><canvas id="power" aria-label="Heater duty history"></canvas></section></div>
-<footer><span id="rate">Connecting…</span></footer><footer><span id="wifi">Wi-Fi —</span><span id="bt">Bluetooth —</span></footer>
-<footer id="info"><span id="fw">ESP32</span><span id="up">Uptime —</span></footer></main>
-<script>
-const el=id=>document.getElementById(id),put=(id,v)=>el(id).textContent=v;
-let points=[],boot=-1,lastSeq=-1,arrivals=[],transport='Connecting',lastDraw=0;
-function plot(id,now){
- const c=el(id),w=c.clientWidth,h=c.clientHeight,r=devicePixelRatio||1;
- if(c.width!==Math.round(w*r)||c.height!==Math.round(h*r)){c.width=Math.round(w*r);c.height=Math.round(h*r)}
- const g=c.getContext('2d');g.setTransform(r,0,0,r,0,0);g.clearRect(0,0,w,h);
- const heat=id==='heat',vals=points.flatMap(p=>[p.temperature,p.setpoint]);
- const lo=heat&&vals.length?Math.max(0,Math.floor((Math.min(...vals)-10)/25)*25):0;
- const hi=heat?(vals.length?Math.max(lo+50,Math.ceil((Math.max(...vals)+10)/25)*25):500):100;
- const x=t=>34+(w-49)*(1+(t-now)/60000),y=v=>9+(h-32)*(hi-v)/(hi-lo);
- g.font='10px system-ui';g.fillStyle='#9ca9b9';g.strokeStyle='#303640';g.textAlign='right';
- for(let i=0;i<=2;i++){let v=lo+i*(hi-lo)/2;g.fillText(v,30,y(v)+4);g.beginPath();g.moveTo(34,y(v));g.lineTo(w-15,y(v));g.stroke()}
- g.textAlign='center';for(let i=0;i<=60;i+=15)g.fillText(i?'-'+i:'now',x(now-i*1000),h-3);
- function line(field,color,dash){
- g.strokeStyle=color;g.lineWidth=2;g.setLineDash(dash);g.beginPath();let last;
- for(const p of points){let X=x(p.t),Y=y(p[field]);if(!last||p.t-last>1800||p.gap)g.moveTo(X,Y);else g.lineTo(X,Y);last=p.t}
- g.stroke();g.setLineDash([]);let p=points.at(-1);if(p){g.fillStyle=color;g.beginPath();g.arc(x(p.t),y(p[field]),3,0,7);g.fill()}}
- if(heat){line('setpoint','#82c7ff',[5,4]);line('temperature','#ffb454',[])}else line('duty','#67d8bd',[])
-}
-let gap=true;
-function render(d){
- const now=performance.now(),ok=d&&d.valid;
- put('status',ok?'● Live':d?'No data':'Offline');el('status').className=ok?'live':'';
- put('temp',ok?d.temperature.toFixed(1)+' °C':'—');put('set',ok?d.setpoint+' °C':'—');
- put('duty',ok?d.duty.toFixed(1)+'%':'—');el('fill').style.width=(ok?Math.min(100,d.duty):0)+'%';
- if(d){
- if(d.uptime<boot){points=[];lastSeq=-1;arrivals=[]}boot=d.uptime;
- put('wifi','Wi-Fi  '+d.rssi+' dBm');put('bt','Bluetooth  '+(d.bt?'connected':'inactive'));
- put('fw',d.version);put('up','Uptime  '+Math.floor(boot/3600)+'h '+Math.floor(boot/60)%60+'m '+boot%60+'s');
- }else{put('wifi','Wi-Fi —');put('bt','Bluetooth —');put('up','Uptime —')}
- if(ok && (d.seq===undefined || d.seq!==lastSeq)){
-   points.push({...d,t:now,gap});arrivals.push(now);lastSeq=d.seq;gap=false
- }
- if(!ok)gap=true;
- if(!started){plot('heat',now);plot('power',now)}
-}
-let started=false,sock=null,attempt=0,lastMessage=0,retry=0,polling=false,lastPoll=-2000;
-function animate(now){
- if(now-lastDraw>=32){
-  lastDraw=now;
-  while(points.length && now-points[0].t>60000)points.shift();
-  while(arrivals.length && now-arrivals[0]>=5000)arrivals.shift();
-  plot('heat',now);plot('power',now)
- }
- requestAnimationFrame(animate)
-}
-function connect(){
- attempt=performance.now();retry=attempt+10000;
- let ws;
- try{ws=new WebSocket('ws://'+location.hostname+':81/')}catch(e){return}
- sock=ws;
- ws.onmessage=e=>{
-  if(sock!==ws)return;
-  try{const d=JSON.parse(e.data);lastMessage=performance.now();transport='WebSocket';render(d)}catch(err){ws.close()}
- };
- ws.onclose=()=>{if(sock===ws){sock=null;lastMessage=0;gap=true;retry=performance.now()+8000}};
- ws.onerror=()=>ws.close()
-}
-async function fallback(){
- polling=true;lastPoll=performance.now();
- const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),2200);
- try{
-  const res=await fetch('/api/status',{cache:'no-store',signal:ctrl.signal});
-  if(!res.ok)throw Error();
-  const d=await res.json();
-  if(!lastMessage){transport='HTTP';render(d)}
- }catch(e){if(!lastMessage){transport='Offline';render(null)}}
- finally{clearTimeout(timer);polling=false}
-}
-function check(){
- const now=performance.now();
- if(sock && now-(lastMessage||attempt)>3200){
-  const old=sock;sock=null;old.close();lastMessage=0;gap=true;retry=now+8000;render(null)
- }
- if(!sock && now>=retry)connect();
- if(!lastMessage && (!sock||now-attempt>1300) && !polling && now-lastPoll>=1000)fallback();
- put('rate',transport+' · '+(arrivals.length/5).toFixed(1)+' Hz (5 s)')
-}
-function tick(){
- started=true;requestAnimationFrame(animate);check();setInterval(check,250)
-}
-tick()
-</script></html>)HTML");
-  });
+  otaRoutes();
+  grants=xQueueCreate(1,sizeof(Grant));
+  samples=xQueueCreate(1,320);
+  commands=xQueueCreate(1,sizeof(Request));
+  if(!grants || !samples || !commands || xTaskCreate(privateWorker,"private",8192,nullptr,1,nullptr)!=pdPASS) grants=nullptr;
 }
 static void wifiLoop() {
-  if (!wifiActive()) return;
-  if (WiFi.status() != WL_CONNECTED) {
-    if (millis() - retryAt >= 30000) { retryAt = millis(); WiFi.reconnect(); }
-    if (webStarted) { web.stop(); webStarted = false; }
-    if (mdnsStarted) { MDNS.end(); mdnsStarted = false; }
-    return;
+  if(!wifiActive()) return;
+  if(WiFi.status()!=WL_CONNECTED) {
+    if(millis()-retryAt>=30000){retryAt=millis(); WiFi.reconnect();}
+    cancelUpload();
   }
-  if (!webStarted) { web.begin(); webStarted = true; mdnsStarted = MDNS.begin("unisolder"); if (mdnsStarted) MDNS.addService("http", "tcp", 80); }
-  web.handleClient();
+  if(armed && authorized()) {
+    if(!webStarted){web.begin();webStarted=true;}
+    web.handleClient();
+  } else if(webStarted){web.stop();webStarted=false;}
 }
 
 static void applyNetwork() {
   if (webStarted) { web.stop(); webStarted = false; }
-  if (mdnsStarted) { MDNS.end(); mdnsStarted = false; }
+  revokeSession();
   if (WiFi.getMode() != WIFI_OFF) WiFi.disconnect(true);
   if (!wifiActive()) return;
   retryAt = millis();
@@ -445,6 +431,7 @@ static void sendNetworkStatus() {
   }
   memcpy(f+9,bridgeVersion,sizeof(bridgeVersion));
   f[32]=authorized();
+  if(privateReply) { privateReply=false; sendGrant(f); }
   f[65] = crc8(f+1);
   SerialBT.write(f,sizeof(f));
   replyPending = false;
@@ -480,7 +467,15 @@ static void checkLine() {
 static void handleControl() {
   ctrl[ctrlLen] = 0;
   ctrlLen = 0;
+  if(!strcmp(ctrl,"PRIVATE")) {
+    privateReply=replyPending=true;configError=false;return;
+  }
+  if(!strcmp(ctrl,"ENDPRIVATE")) {revokeSession();return;}
+  if(!strncmp(ctrl,"CONFIRM:",8) && sessionId.load()) {
+    confirmed=atoi(ctrl+8);confirmAt=millis();return;
+  }
   if (!strncmp(ctrl,"WIFI:",5)) {
+    if(strcmp(ctrl+5,"STATUS"))revokeSession();
     if (!strcmp(ctrl+5,"SCAN")) {
       if (scanning) finishScan();
       WiFi.mode(WIFI_STA);
@@ -506,6 +501,7 @@ static void handleControl() {
     bool ok = n >= 4 && n <= 8;
     for (int i = 0; i < n; i++) if (p[i] < '0' || p[i] > '9') ok = false;
     if (ok) {
+      revokeSession();
       pin = String(p);
       prefs.putString("pin", pin);
       SerialBT.print("OK\n");
@@ -535,6 +531,7 @@ void loop() {
   bool client = SerialBT.hasClient();
   if (client != hadClient) {                             // a phone connected or left: lock again, drop old bytes
     cancelUpload();
+    revokeSession();
     hadClient = client;
     replyPending = false;
     unlocked = false;
@@ -589,9 +586,7 @@ void loop() {
   if (armed && !authorized()) cancelUpload();
   if (installed && millis()-rebootAt>1000) ESP.restart();
   if (!installed) wifiLoop();
-  bool active=webStarted && !armed && !installed && wifiActive();
-  streaming.store(active);
-  if (active) publishStatus();
+  privateTick();
   digitalWrite(2, (client && unlocked) ? HIGH : LOW);
   delay(1);
 }
