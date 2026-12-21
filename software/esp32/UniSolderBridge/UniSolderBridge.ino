@@ -95,7 +95,7 @@ static void drainStation() {
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
 // A paired, PIN-unlocked phone authorizes one exact file for 3 minutes.
-static const char bridgeVersion[] = "US52C-OTA-1.3d";
+static const char bridgeVersion[] = "US52C-OTA-1.5a";
 static uint8_t expectedHash[32];
 static bool armed=false, writing=false, installed=false;
 static uint32_t armedAt=0, rebootAt=0;
@@ -205,17 +205,17 @@ static void scanTick() {
   SerialBT.write(f,sizeof(f));
 }
 
-static void formatStatus(char *json) {
+static void formatStatus(char *json, bool control) {
     bool live = haveSample && millis()-sampleAt <= 3000;
     char data[128] = {};
     if (live) snprintf(data,sizeof(data),",\"temperature\":%.1f,\"setpoint\":%.1f,\"duty\":%.2f",tipTemp,setTemp,duty);
 
     snprintf(json,320,"{\"seq\":%lu,\"valid\":%s,\"version\":\"%s\",\"uptime\":%lu,\"bt\":%s,\"rssi\":%d%s}",
       (unsigned long)sampleSeq,live?"true":"false",bridgeVersion,(unsigned long)(esp_timer_get_time()/1000000),
-      unlocked && SerialBT.hasClient()?"true":"false",(int)WiFi.RSSI(),data);
+      control?"true":"false",(int)WiFi.RSSI(),data);
 }
 
-// Port 8443 exists only during an explicitly requested SPP session.
+// Port 8443: one fresh SPP grant or the explicitly paired read-only key.
 // The TLS worker owns its socket; the loop alone can touch the PIC UART.
 struct Grant { uint32_t id; uint8_t key[32]; };
 struct Request { uint32_t id, at; uint16_t degrees; };
@@ -223,11 +223,25 @@ static QueueHandle_t grants=nullptr, commands=nullptr, samples=nullptr;
 static std::atomic<uint32_t> sessionId(0);
 static uint32_t issued=0, issuedAt=0, confirmAt=0;
 static int confirmed=0;
-static bool privateReply=false;
+static bool privateReply=false, pairReply=false, revokeReply=false;
+static uint8_t viewKey[32]={};
+static bool pairedView=false;
+static std::atomic<uint32_t> controlId(0), streamingId(0);
+static bool canControl(uint32_t id) {
+  return id && id==sessionId.load() && id==controlId.load() && unlocked && SerialBT.hasClient();
+}
+static void dropControl() {
+  controlId.store(0); confirmed=0; privateReply=false; pairReply=false;
+}
 static void revokeSession() {
   sessionId.store(0);
-  confirmed=0;
-  privateReply=false;
+  dropControl();
+}
+static bool forgetViewer() {
+  revokeSession();
+  pairedView=false;
+  mbedtls_platform_zeroize(viewKey,sizeof(viewKey));
+  return !prefs.isKey("viewer") || prefs.remove("viewer");
 }
 static int tlsRandom(void*,unsigned char *p,size_t n) {
   esp_fill_random(p,n); return 0;
@@ -309,7 +323,7 @@ static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
     uint32_t start=millis();
     while(sessionId.load()==id && millis()-start<18000) {
       int rc=mbedtls_ssl_handshake(&ssl);
-      if(!rc){recordStep(4);ok=true;reportStage('S');break;}
+      if(!rc){recordStep(4);ok=true;streamingId.store(id);reportStage('S');break;}
       if(!pendingIO(rc)) {reportStage('E',rc);break;}
       delay(5);
     }
@@ -325,7 +339,7 @@ static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
           got=0; lastInput=millis();
           uint16_t t=(uint16_t(input[0])<<8)|input[1];
           if(t) {
-            if(t<100 || t>400) break;
+            if(id!=controlId.load() || t<100 || t>400) break;
             Request req={id,lastInput,t};
             xQueueOverwrite(commands,&req);
           }
@@ -343,6 +357,7 @@ static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
       }
     }
   }
+  streamingId.store(0);
   mbedtls_ssl_free(&ssl);
   return ok;
 }
@@ -372,7 +387,7 @@ static void privateWorker(void*) {
       if(!bind(server,(sockaddr*)&addr,sizeof(addr)) && !listen(server,1) && fcntl(server,F_SETFL,O_NONBLOCK)==0) {
         reportStage('L');
         uint32_t start=millis();
-        while(sessionId.load()==g.id && millis()-start<35000) {
+        while(sessionId.load()==g.id && (controlId.load()!=g.id || millis()-start<35000)) {
           int peer=accept(server,nullptr,nullptr);
           if(peer<0){delay(25);continue;}
           if(fcntl(peer,F_SETFL,O_NONBLOCK)!=0){reportStage('N',errno);::close(peer);continue;}
@@ -390,15 +405,23 @@ static void privateWorker(void*) {
   }
 }
 static void sendGrant(uint8_t *f) {
+  bool pair=pairReply;
   revokeSession();
   tlsIO.store(0); retainedIO=0;
-  if(!grants || pin.length()!=8 || armed || WiFi.status()!=WL_CONNECTED) {
+  if(!unlocked || !SerialBT.hasClient() || !grants || pin.length()!=8 || armed || WiFi.status()!=WL_CONNECTED) {
     reportStage('D',!grants?1:pin.length()!=8?2:armed?3:4);
     f[4]=4;return;
   }
   xQueueReset(samples);xQueueReset(commands);
   Grant g={};g.id=++issued;
   esp_fill_random(g.key,32);
+  if(pair) {
+    if(prefs.putBytes("viewer",g.key,32)!=32) {
+      f[4]=4;mbedtls_platform_zeroize(g.key,32);return;
+    }
+    memcpy(viewKey,g.key,32);pairedView=true;
+    f[31]=0x56;
+  } else controlId.store(g.id);
   memcpy(f+33,g.key,32);
   reportStage('A');
   issuedAt=millis();
@@ -407,19 +430,44 @@ static void sendGrant(uint8_t *f) {
   mbedtls_platform_zeroize(g.key,sizeof(g.key));
 }
 static void privateTick() {
-  if(!sessionId.load())return;
-  if(!unlocked || !SerialBT.hasClient() || armed || WiFi.status()!=WL_CONNECTED || millis()-issuedAt>=1800000) {
-    revokeSession();return;
+  if(armed || installed || !wifiActive() || WiFi.status()!=WL_CONNECTED) {
+    if(sessionId.load())revokeSession();
+    return;
+  }
+  uint32_t id=sessionId.load();
+  if(!id) {
+    if(privateReply || replyPending)return;
+    static uint32_t lastTry=0;
+    if(!pairedView || !grants || pin.length()!=8 || millis()-lastTry<750)return;
+    lastTry=millis();
+    Grant g={}; g.id=++issued;
+    memcpy(g.key,viewKey,32);
+    xQueueReset(samples);xQueueReset(commands);
+    dropControl();
+    sessionId.store(g.id);
+    xQueueOverwrite(grants,&g);
+    mbedtls_platform_zeroize(g.key,32);
+    return;
+  }
+  if(controlId.load()==id && (!canControl(id) || millis()-issuedAt>=1800000)) {
+    if(!pairedView || streamingId.load()!=id){ revokeSession();return; }
+    dropControl();
+  }
+  if(streamingId.load()!=id)return;
+  // The PIC stops live frames after 3 seconds. Command zero only maintains the UART link.
+  if(!frameLeft && !inCtrl && !SerialBT.available() && millis()-keepAt>=1000 && millis()-lastByte>100) {
+    uint8_t idle[66]={0x7e};idle[65]=crc8(idle+1);
+    Serial2.write(idle,66);keepAt=millis();
   }
   static uint32_t sent=0,seq=0;
   if(millis()-sent>=90 && (seq!=sampleSeq || millis()-sent>=1000)){
-    char json[320]={};formatStatus(json);
+    char json[320]={};formatStatus(json,canControl(id));
     xQueueOverwrite(samples,json);
     sent=millis();seq=sampleSeq;
   }
   Request req;
   if(!frameLeft && !inCtrl && !SerialBT.available() && xQueueReceive(commands,&req,0)==pdTRUE) {
-    if(req.id!=sessionId.load() || millis()-req.at>500 || req.degrees!=confirmed ||
+    if(!canControl(req.id) || millis()-req.at>500 || req.degrees!=confirmed ||
        millis()-confirmAt>4000 || !haveSample || millis()-sampleAt>500 || setTemp<=0 || tipTemp<1 || tipTemp>480) return;
     confirmed=0;
     uint8_t f[66]={0x7e,0x11,(uint8_t)req.degrees,(uint8_t)(req.degrees>>8)};
@@ -477,7 +525,7 @@ static bool configureNetwork(char *arg) {
   auto next = network;
   if (!strcmp(arg,"OFF")) next.enabled = 0;
   else if (!strcmp(arg,"ON") && next.ssid[0]) next.enabled = 1;
-  else if (!strcmp(arg,"FORGET")) next = {};
+  else if (!strcmp(arg,"FORGET")) { if(!forgetViewer())return false; next = {}; }
   else if (!strncmp(arg,"SET:",4)) {
     char *sep = strchr(arg+4, ':');
     if (!sep) return false;
@@ -502,15 +550,18 @@ static void sendNetworkStatus() {
   }
   f[32]=authorized();
   if(privateReply) { privateReply=false; sendGrant(f); }
+  if(revokeReply && !pairedView)f[31]=0x52;
+  revokeReply=false;
+  if(pairedView && !f[31])f[31]=1;
   uint32_t report=tlsReport.load();
   static unsigned page=0;
   unsigned detail=(crashStep || crashPC) ? page++ % (crashPC ? 3 : 2) : 0;
   static bool showMemory=false;
   if((report>>16)!='M') showMemory=false;
   if(!detail && (report>>16)=='M' && (showMemory=!showMemory))
-    snprintf((char*)f+9,23,"1.3d B%02X R%02X F%04X",(unsigned)bootTag,(unsigned)esp_reset_reason(),(unsigned)setupMemory.load());
-  else if(detail==1) snprintf((char*)f+9,23,"1.3d B%02X R04 D%06X",(unsigned)bootTag,(unsigned)crashStep);
-  else if(detail==2) snprintf((char*)f+9,23,"1.3d B%02X R04 P%08X",(unsigned)bootTag,(unsigned)crashPC);
+    snprintf((char*)f+9,23,"1.5a B%02X R%02X F%04X",(unsigned)bootTag,(unsigned)esp_reset_reason(),(unsigned)setupMemory.load());
+  else if(detail==1) snprintf((char*)f+9,23,"1.5a B%02X R04 D%06X",(unsigned)bootTag,(unsigned)crashStep);
+  else if(detail==2) snprintf((char*)f+9,23,"1.5a B%02X R04 P%08X",(unsigned)bootTag,(unsigned)crashPC);
   else snprintf((char*)f+9,23,"%.4s B%02X R%02X %c%04X I%X",bridgeVersion+10,
     (unsigned)bootTag,(unsigned)esp_reset_reason(),(int)(report>>16),
     (unsigned)(report&65535),(unsigned)(tlsIO.load()&3));
@@ -549,15 +600,20 @@ static void checkLine() {
 static void handleControl() {
   ctrl[ctrlLen] = 0;
   ctrlLen = 0;
+  if(!strcmp(ctrl,"VIEWPAIR")) {pairReply=privateReply=replyPending=true;configError=false;return;}
   if(!strcmp(ctrl,"PRIVATE")) {
+    pairReply=false;
     privateReply=replyPending=true;configError=false;return;
   }
   if(!strcmp(ctrl,"ENDPRIVATE")) {revokeSession();return;}
-  if(!strncmp(ctrl,"CONFIRM:",8) && sessionId.load()) {
+  if(!strncmp(ctrl,"CONFIRM:",8) && canControl(sessionId.load())) {
     confirmed=atoi(ctrl+8);confirmAt=millis();return;
   }
   if (!strncmp(ctrl,"WIFI:",5)) {
     if(strcmp(ctrl+5,"STATUS"))revokeSession();
+    if (!strcmp(ctrl+5,"VIEWOFF")) {
+      configError=!forgetViewer();revokeReply=!configError;replyPending=true;return;
+    }
     if (!strcmp(ctrl+5,"SCAN")) {
       if (scanning) finishScan();
       WiFi.mode(WIFI_STA);
@@ -583,7 +639,7 @@ static void handleControl() {
     bool ok = n >= 4 && n <= 8;
     for (int i = 0; i < n; i++) if (p[i] < '0' || p[i] > '9') ok = false;
     if (ok) {
-      revokeSession();
+      if(!forgetViewer()){SerialBT.print("NO\n");return;}
       pin = String(p);
       prefs.putString("pin", pin);
       SerialBT.print("OK\n");
@@ -597,6 +653,7 @@ void setup() {
   reportBoot();
   prefs.begin("bridge", false);
   pin = prefs.getString("pin", DEFAULT_PIN);
+  pairedView=pin.length()==8 && prefs.getBytesLength("viewer")==32 && prefs.getBytes("viewer",viewKey,32)==32;
   Serial2.setRxBufferSize(1024);
   Serial2.begin(115200, SERIAL_8N1, 16, 17);
   // SPP uses Classic only. Release unused BLE controller memory before Wi-Fi starts.
@@ -614,7 +671,9 @@ void loop() {
   bool client = SerialBT.hasClient();
   if (client != hadClient) {                             // a phone connected or left: lock again, drop old bytes
     cancelUpload();
-    revokeSession();
+    if(controlId.load() && (!pairedView || streamingId.load()!=controlId.load()))revokeSession();
+    dropControl();
+    revokeReply=false;
     hadClient = client;
     replyPending = false;
     unlocked = false;
