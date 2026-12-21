@@ -18,8 +18,18 @@ import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto
 internal class PrivateMonitor(private val a: Activity, private val link: DeviceLink,
     private val tools: ToolsPage? = null,
     private val controls: ControlPage? = null,
+    private val viewer: Boolean = false,
     private val sample: () -> Triple<Long, Sample, Boolean>? = { null }) {
     private val socket = Socket()
+    @Volatile private var readOnly=viewer
+    private var showAccess: (Boolean)->Unit = {}
+    private fun mayControl() = !closed && !readOnly && link.connected && link.viaBluetooth
+    private fun lockControls() {
+        readOnly=true
+        target.set(0)
+        change.isEnabled=false
+        showAccess(false)
+    }
     private val target = AtomicInteger()
     @Volatile private var closed = false
     @Volatile private var requestedAt = 0L
@@ -77,11 +87,13 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
     private val watchdog=object:Runnable {
         override fun run() {
             if(closed)return
+            if(!mayControl())lockControls()
             if(last!=0L && SystemClock.elapsedRealtime()-last>=1200) offline("Waiting for fresh data…")
             status.postDelayed(this,250)
         }
     }
     private fun render(d:org.json.JSONObject, now:Long, note:String) {
+        if(!d.optBoolean("bt") || !mayControl())lockControls()
         if(!d.optBoolean("valid")) { offline("Waiting for station data…"); return }
         val id=d.optLong("seq",-1)
         if(id>=0 && id==seq)return
@@ -101,8 +113,8 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         val bt=aux?.second?.takeUnless { absent }
         if(SystemClock.elapsedRealtime()-now>=1200){ offline("Waiting for fresh data…"); return }
         last=now
-        change.isEnabled=!absent && !paused && set>0 && link.viaBluetooth
-        status.text=if(paused)"Paused" else "● Wi-Fi"
+        change.isEnabled=!absent && !paused && set>0 && mayControl()
+        status.text=if(paused)"Paused" else if(readOnly)"View only" else "● Wi-Fi"
         status.setTextColor(if(paused)amber else mint)
         info.text=String.format(Locale.US,"TLS  ·  %d dBm  ·  %.1f Hz (5 s)\nInterval %d ms  ·  Max %d ms  ·  Gaps >500 ms: %d\nWi-Fi: Set, Temp, Power\nBluetooth: other traces and recording%s",
             d.optInt("rssi"),hz,interval,worst,gaps,if(aux==null)" (waiting)" else "")
@@ -202,10 +214,12 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
             if(last!=0L)status.text=if(paused)"Paused" else "Waiting…"
         }
         buttons.part(pause)
+        var recordingButton:TextView?=null
         tools?.let { page ->
             fun title()=if(page.recorder.recording)"Stop rec" else "Record"
             lateinit var record:TextView
             record=action(title()){page.toggleRecording(); record.text=title()}
+            recordingButton=record
             buttons.part(record)
         }
         lateinit var focus:TextView
@@ -234,7 +248,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                     AlertDialog.Builder(a).setTitle("Set $n °C?")
                         .setMessage("Confirm only at the station with the iron active and no profile running.")
                         .setPositiveButton("Set") { _,_ ->
-                            if(!closed && SystemClock.elapsedRealtime()-last < 1200 && link.viaBluetooth) {
+                            if(!closed && SystemClock.elapsedRealtime()-last < 1200 && mayControl()) {
                                 requestedAt=SystemClock.elapsedRealtime()
                                 target.set(n)
                                 message("Requesting $n °C…")
@@ -267,7 +281,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         if(page!=null && panel!=null && parent!=null) {
             toggle.setOnClickListener {
                 if(inControl) leave()
-                else if(link.viaBluetooth && link.connected){
+                else if(mayControl()){
                     parent.removeView(panel)
                     scroll.visibility=View.GONE
                     info.visibility=View.GONE
@@ -281,7 +295,18 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
             }
             nav.part(toggle)
         }
+        val lockLabel=label("View only  ·  Reopen near the station for control",13,muted)
+        lockLabel.gravity=Gravity.CENTER
+        lockLabel.minHeight=dp(42)
         box.addView(nav)
+        box.addView(lockLabel)
+        showAccess={enabled->
+            if(!enabled)leave()
+            recordingButton?.visibility=if(enabled || tools?.recorder?.recording==true)View.VISIBLE else View.GONE
+            nav.visibility=if(enabled)View.VISIBLE else View.GONE
+            lockLabel.visibility=if(enabled)View.GONE else View.VISIBLE
+        }
+        showAccess(!viewer)
         dialog.setContentView(box)
         dialog.window?.apply {
             statusBarColor=bg
@@ -298,7 +323,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
             closed=true
             status.removeCallbacks(watchdog)
             leave()
-            Thread { runCatching { socket.close() }; link.endPrivate() }.start()
+            Thread { runCatching { socket.close() }; if(!viewer)link.endPrivate() }.start()
         }
         dialog.show()
         dialog.window?.setLayout(-1,-1)
@@ -309,11 +334,12 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                 phase="TLS library initialization"
                 val crypto=BcTlsCrypto(java.security.SecureRandom())
                 phase="Check Wi-Fi, Bluetooth, an 8-digit bridge PIN and firmware 1.3."
-                val grant=link.privateGrant()
+                if(viewer)phase="Pair again via Setup near the station."
+                val grant=if(viewer)ViewerStore.read(a,link.btAddress) else link.privateGrant()
                 val ip=(4..7).joinToString("."){(grant[it].toInt() and 255).toString()}
                 val key=grant.copyOfRange(32,64)
                 grant.fill(0)
-                phase="Cannot connect to bridge on the local network."
+                phase="Bridge unavailable. Check Wi-Fi or pair again if the IP changed."
                 val client=object: PSKTlsClient(crypto,BasicTlsPSKIdentity("UniSolder",key)){
                     override fun getSupportedVersions()=arrayOf(ProtocolVersion.TLSv12)
                     override fun getSupportedCipherSuites()=intArrayOf(CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256)
@@ -333,17 +359,18 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                 var expected=0
                 var note=""
                 var until=0L
-                while(!closed && link.viaBluetooth) {
+                while(!closed) {
                     val line=reader.readLine() ?: break
                     val d=org.json.JSONObject(line)
                     val now=SystemClock.elapsedRealtime()
+                    if(!d.optBoolean("bt") || !link.connected || !link.viaBluetooth)readOnly=true
                     val valid=d.optBoolean("valid")
                     val set=d.optInt("setpoint",0)
                     if(expected==0 && now>=until)note=""
                     val t=target.getAndSet(0)
-                    if(t!=0 && valid && set>0 && now-requestedAt<1500 && link.confirmPrivate(t)) {
+                    if(mayControl() && t!=0 && valid && set>0 && now-requestedAt<1500 && link.confirmPrivate(t)) {
                         Thread.sleep(180)
-                        if(closed || !link.viaBluetooth)break
+                        if(!mayControl())continue
                         tls.outputStream.write(byteArrayOf((t shr 8).toByte(),t.toByte()))
                         tls.outputStream.flush()
                         expected=t
@@ -385,5 +412,41 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                 }
             }
         }.start()
+    }
+}
+
+/** One station per install. Only the authenticated read-only grant is persisted. */
+internal object ViewerStore {
+    private const val alias="unisolder.viewer.1"
+    private fun prefs(a:Activity)=a.getSharedPreferences("privateViewer",0)
+    private fun store()=java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    fun has(a:Activity,address:String)=address.isNotEmpty() &&
+        prefs(a).getString("station",null)==address && prefs(a).contains("sealed")
+    fun forget(a:Activity) {
+        check(prefs(a).edit().clear().commit())
+        store().deleteEntry(alias)
+    }
+    fun save(a:Activity,address:String,frame:ByteArray) {
+        try {
+            require(address.isNotEmpty() && frame.size==64 && frame[30].toInt()==0x56)
+            val gen=javax.crypto.KeyGenerator.getInstance("AES","AndroidKeyStore")
+            gen.init(android.security.keystore.KeyGenParameterSpec.Builder(alias,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes("GCM").setEncryptionPaddings("NoPadding").setKeySize(256).build())
+            val c=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE,gen.generateKey())
+            c.updateAAD(address.toByteArray())
+            check(c.iv.size==12)
+            val sealed=android.util.Base64.encodeToString(c.iv+c.doFinal(frame),android.util.Base64.NO_WRAP)
+            check(prefs(a).edit().putString("station",address).putString("sealed",sealed).commit())
+        } finally { frame.fill(0) }
+    }
+    fun read(a:Activity,address:String):ByteArray {
+        check(has(a,address))
+        val data=android.util.Base64.decode(prefs(a).getString("sealed",""),android.util.Base64.NO_WRAP)
+        val c=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(javax.crypto.Cipher.DECRYPT_MODE,store().getKey(alias,null),javax.crypto.spec.GCMParameterSpec(128,data,0,12))
+        c.updateAAD(address.toByteArray())
+        return c.doFinal(data,12,data.size-12)
     }
 }
