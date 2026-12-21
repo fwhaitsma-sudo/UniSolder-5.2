@@ -602,6 +602,27 @@ class MainActivity : Activity(), DeviceLink.Listener {
                 setOnClickListener { runAction() }
             })
         }
+        action("Scan networks") {
+            state.text = "Scanning on ESP32…"
+            for (i in 0 until box.childCount) box.getChildAt(i).isEnabled = false
+            io.execute {
+                val rows = runCatching { link.scanWifi() }.getOrNull()
+                runOnUiThread {
+                    for (i in 0 until box.childCount) box.getChildAt(i).isEnabled = true
+                    if (!box.isAttachedToWindow) return@runOnUiThread
+                    state.text = if (rows == null) "Scan failed. Check bridge firmware or retry."
+                        else "Visible networks: " + rows.size
+                    if (!rows.isNullOrEmpty()) {
+                        AlertDialog.Builder(this).setTitle("2.4 GHz networks")
+                            .setItems(rows.map { it.second }.toTypedArray()) { _, pos ->
+                                ssid.setText(rows[pos].first)
+                                key.text.clear()
+                                key.requestFocus()
+                            }.setNegativeButton("Cancel", null).show()
+                    }
+                }
+            }
+        }
         action("Save and connect") {
             val s = ssid.text.toString().toByteArray()
             val k = key.text.toString().toByteArray()
@@ -615,6 +636,12 @@ class MainActivity : Activity(), DeviceLink.Listener {
         action("Refresh status") { request("STATUS") }
         action("Enable saved network") { request("ON") }
         action("Turn Wi-Fi off") { request("OFF") }
+        action("Authorize ESP32 update") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }, 5281)
+        }
         action("Forget network") {
             AlertDialog.Builder(this).setMessage("Remove saved Wi-Fi credentials from the bridge?")
                 .setPositiveButton("Forget") { _, _ -> request("FORGET") }.setNegativeButton("Cancel", null).show()
@@ -849,6 +876,40 @@ class MainActivity : Activity(), DeviceLink.Listener {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 5281) {
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: return
+            io.execute {
+                val hash = runCatching {
+                    val bytes = ByteArray(1966081)
+                    var n = 0
+                    requireNotNull(contentResolver.openInputStream(uri)).use { input ->
+                        while (n < bytes.size) {
+                            val count = input.read(bytes, n, bytes.size - n)
+                            if (count <= 0) break
+                            n += count
+                        }
+                    }
+                    require(n in 65536..1966080 && bytes[0].toInt() == -23)
+                    require(String(bytes, 0, n, Charsets.ISO_8859_1).contains("US52C-OTA-"))
+                    val md = java.security.MessageDigest.getInstance("SHA-256")
+                    md.update(bytes, 0, n)
+                    md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                }.getOrNull()
+                runOnUiThread {
+                    if (hash == null) showMessage("ESP32 update", "Select the extracted UniSolder-OTA.bin, not a merged USB image.")
+                    else AlertDialog.Builder(this).setTitle("Authorize ESP32 firmware?")
+                        .setMessage("Check against the trusted build SHA-256. Keep the station idle and powered.\n\n" + hash)
+                        .setPositiveButton("Authorize") { _, _ ->
+                            io.execute {
+                                val reply = runCatching { link.wifiRequest("OTA:" + hash) }.getOrDefault("Connection interrupted")
+                                runOnUiThread { showMessage("ESP32 update", reply) }
+                            }
+                        }.setNegativeButton("Cancel", null).show()
+                }
+            }
+            return
+        }
         if (controlPage.onActivityResult(requestCode, resultCode, data)) return
         if (toolsPage.onActivityResult(requestCode, resultCode, data)) return
         if (requestCode == REQ_HEX && resultCode == RESULT_OK) {
