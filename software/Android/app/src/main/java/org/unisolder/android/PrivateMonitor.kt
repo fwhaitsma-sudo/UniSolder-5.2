@@ -132,6 +132,7 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         if(SystemClock.elapsedRealtime()-now>=1200){ offline("Waiting for fresh data…"); return }
         a.markRoute(wifiRoute,true)
         last=now
+        if(d.has("rssi"))a.rememberSignal(station,d.optInt("rssi"))
 
         change.isEnabled=!absent && !paused && set>0 && mayControl()
         status.text=if(paused)"Paused" else if(readOnly)"View only" else "● Wi-Fi"
@@ -476,7 +477,7 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
                 phase="TLS library initialization"
                 val crypto=BcTlsCrypto(java.security.SecureRandom())
                 phase="Check Wi-Fi, Bluetooth, an 8-digit bridge PIN and firmware 1.3."
-                if(watching)phase="Pair again via Setup near the station."
+                if(watching)phase="Pair again via Settings near the station."
                 if(closed)return
                 val grant=if(watching)ViewerStore.read(a,station) else {
                     check(bluetooth()==session)
