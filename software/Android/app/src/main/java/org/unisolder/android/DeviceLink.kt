@@ -464,7 +464,19 @@ class DeviceLink(private val ctx: Context) {
      * Returns the reply bytes after the command byte, an empty array when no reply is wanted (timeoutMs = 0),
      * or null when the device did not answer.
      */
-    private fun send(out: ByteArray, timeoutMs: Int): ByteArray? = synchronized(cmdLock) { sendLocked(out, timeoutMs) }
+    @Volatile var onConfigurationWrite: (() -> Unit)? = null
+    @Volatile var foreground = false
+    private fun send(out: ByteArray, timeoutMs: Int): ByteArray? {
+        val result=synchronized(cmdLock) { sendLocked(out, timeoutMs) }
+        if(result!=null) when(out[0]) {
+            CMD_WRITE_SETTINGS, CMD_PID_SLOT_WRITE, CMD_PID_SAVE, CMD_PID_CLEAR,
+            CMD_SET_PARAM, CMD_SET_NAME, CMD_RAMP_SET, CMD_RAMP_CONTROL,
+            CMD_RAMP_STEPS_SET, CMD_RAMP_SLOT_WRITE, CMD_RAMP_SLOT_DELETE,
+            CMD_RAMP_SLOT_LOAD, CMD_PRESET, CMD_SET_TEMP -> onConfigurationWrite?.invoke()
+            else -> Unit
+        }
+        return result
+    }
 
     private fun sendLocked(out: ByteArray, timeoutMs: Int): ByteArray? {
         val buf = ByteArray(64)
