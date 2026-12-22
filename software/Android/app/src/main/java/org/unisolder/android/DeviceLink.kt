@@ -109,6 +109,12 @@ class DeviceLink(private val ctx: Context) {
     /** True while the station is reached over Bluetooth (no firmware update then). */
     val viaBluetooth: Boolean get() = viaBt
 
+    // Only a completed PIN handshake gets a new identity, even after a rapid reconnect.
+    @Volatile private var authenticatedBridge = ""
+    @Volatile private var btGeneration = 0L
+    fun sessionFor(address:String):Long =
+        if(viaBt && bt.connected && address.isNotEmpty() && authenticatedBridge==address) btGeneration else 0L
+
     private val bt = BtLink()
     private val prefs = Prefs(ctx)
 
@@ -252,6 +258,19 @@ class DeviceLink(private val ctx: Context) {
     private var btPinRejected = false
 
     /** Changes the PIN stored in the bridge (4 to 8 digits). Only over an open Bluetooth link; reconnects with the new PIN. */
+    fun scanWifi(): List<Pair<String,String>> {
+        check(viaBluetooth)
+        return bt.scanWifi()
+    }
+
+    fun pairViewer(): ByteArray { check(viaBluetooth && bt.connected); return bt.privateGrant(true) }
+    fun privateGrant(): ByteArray { check(viaBluetooth); return bt.privateGrant() }
+    fun confirmPrivate(t: Int) = viaBluetooth && bt.connected && bt.writeText("#CONFIRM:$t\n")
+    fun endPrivate() { if (viaBluetooth) bt.writeText("#ENDPRIVATE\n") }
+
+    fun wifiRequest(command: String): String =
+        if (viaBluetooth) bt.wifiRequest(command) else "Connect over Bluetooth first"
+
     fun btChangePin(newPin: String): Boolean {
         if (!viaBt || !Regex("[0-9]{4,8}").matches(newPin)) return false
         if (!bt.writeText("#SETPIN:$newPin\n")) return false
@@ -297,6 +316,8 @@ class DeviceLink(private val ctx: Context) {
                 } else if (hid.connected) {
                     bt.close()      // USB showed up in the meantime
                 } else {
+                    authenticatedBridge = addr
+                    btGeneration++
                     viaBt = true
                     feedback.clear()
                     startRx()
@@ -443,7 +464,19 @@ class DeviceLink(private val ctx: Context) {
      * Returns the reply bytes after the command byte, an empty array when no reply is wanted (timeoutMs = 0),
      * or null when the device did not answer.
      */
-    private fun send(out: ByteArray, timeoutMs: Int): ByteArray? = synchronized(cmdLock) { sendLocked(out, timeoutMs) }
+    @Volatile var onConfigurationWrite: (() -> Unit)? = null
+    @Volatile var foreground = false
+    private fun send(out: ByteArray, timeoutMs: Int): ByteArray? {
+        val result=synchronized(cmdLock) { sendLocked(out, timeoutMs) }
+        if(result!=null) when(out[0]) {
+            CMD_WRITE_SETTINGS, CMD_PID_SLOT_WRITE, CMD_PID_SAVE, CMD_PID_CLEAR,
+            CMD_SET_PARAM, CMD_SET_NAME, CMD_RAMP_SET, CMD_RAMP_CONTROL,
+            CMD_RAMP_STEPS_SET, CMD_RAMP_SLOT_WRITE, CMD_RAMP_SLOT_DELETE,
+            CMD_RAMP_SLOT_LOAD, CMD_PRESET, CMD_SET_TEMP -> onConfigurationWrite?.invoke()
+            else -> Unit
+        }
+        return result
+    }
 
     private fun sendLocked(out: ByteArray, timeoutMs: Int): ByteArray? {
         val buf = ByteArray(64)
@@ -742,7 +775,8 @@ class DeviceLink(private val ctx: Context) {
     fun rampSlotRead(slot: Int): RampSlot? {
         val r = send(byteArrayOf(CMD_RAMP_SLOT_READ, slot.toByte()), 1000) ?: return null
         if (r.u(0) != slot) return null
-        if (r.u(1) != 0) return RampSlot(slot, "", 0, IntArray(RAMP_STEPS * 3))
+        if (r.u(1) == 1) return RampSlot(slot, "", 0, IntArray(RAMP_STEPS * 3))
+        if (r.u(1) != 0 || r.u(12) !in 1..RAMP_STEPS) return null
         val nb = StringBuilder()
         for (i in 0 until RAMP_NAME_LEN) { val c = r.u(2 + i); if (c == 0) break; nb.append(c.toChar()) }
         return RampSlot(slot, nb.toString(), r.u(12), IntArray(RAMP_STEPS * 3) { r.u16(13 + it * 2) })

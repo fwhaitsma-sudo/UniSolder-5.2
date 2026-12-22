@@ -12,15 +12,49 @@ import android.view.View
  * the same axis with 100% at the top. The heater resistance has its own axis in ohm on the right side, scaled automatically
  * so that its trace stays in the quiet band between a quarter and half of the height, away from the other traces.
  */
-class ChartView(ctx: Context) : View(ctx) {
-    class Series(val name: String, val color: Int, var visible: Boolean, val rightAxis: Boolean = false) {
-        val data = FloatArray(CAPACITY)
+class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
+    private val capacity = 32768
+    private val windows = intArrayOf(10,60,300)
+    private val prefs = ctx.getSharedPreferences("trace_windows", Context.MODE_PRIVATE)
+    private val key = if (timed) "wifi_seconds" else "local_seconds"
+    private var seconds = prefs.getInt(key,60).takeIf { it in windows } ?: 60
+
+    fun windowPicker() = android.widget.Button(context).apply {
+        isAllCaps = false
+        textSize = 14f
+        setTextColor(Color.rgb(130,199,255))
+        fun duration(value:Int) = if(value==300) "5 min" else "$value s"
+        fun refresh() {
+            text = duration(seconds) + " ▾"
+            contentDescription = "Time window, " + duration(seconds)
+        }
+        refresh()
+        setOnClickListener { anchor ->
+            val popup = android.widget.PopupMenu(context, anchor)
+            for(value in windows) {
+                popup.menu.add(0,value,windows.indexOf(value),duration(value))
+            }
+            popup.menu.setGroupCheckable(0,true,true)
+            popup.menu.findItem(seconds).isChecked = true
+            popup.setOnMenuItemClickListener { item ->
+                seconds = item.itemId
+                prefs.edit().putInt(key,seconds).apply()
+                refresh()
+                this@ChartView.invalidate()
+                true
+            }
+            popup.show()
+        }
+    }
+    private val stamps = LongArray(capacity)
+    inner class Series(val name: String, val color: Int, var visible: Boolean, val rightAxis: Boolean = false) {
+        val data = FloatArray(capacity)
     }
 
     val series = listOf(
-        Series("Set", Color.rgb(255, 82, 82), true),
-        Series("Temp", Color.rgb(105, 240, 174), true),
-        Series("Power", Color.rgb(255, 202, 40), true),
+        Series("Set", Color.rgb(130, 199, 255), true),
+        Series("Temp", Color.rgb(255, 180, 84), true),
+        Series("Power", Color.rgb(103, 216, 189), true),
         // the temperature the PID loop reacts to (smoothed temperature plus the derivative term); off until switched on
         Series("PID input", Color.rgb(64, 196, 255), false),
         // diagnostics (off by default): the temperature after the station's averaging filter and the change of the raw
@@ -47,13 +81,14 @@ class ChartView(ctx: Context) : View(ctx) {
     private var axInit = false
 
     private val gridPaint = Paint().apply {
-        color = Color.argb(70, 255, 255, 255)
+        color = Color.rgb(48, 54, 64)
         strokeWidth = 1f
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(170, 255, 255, 255)
         textSize = 11f * resources.displayMetrics.scaledDensity
     }
+    private val setDash = android.graphics.DashPathEffect(floatArrayOf(5f * resources.displayMetrics.density, 4f * resources.displayMetrics.density), 0f)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f * resources.displayMetrics.density
@@ -61,10 +96,12 @@ class ChartView(ctx: Context) : View(ctx) {
     }
 
     /** Adds one sample: values in the order of [series]. */
-    fun add(values: FloatArray) {
+    fun add(values: FloatArray, at: Long = android.os.SystemClock.elapsedRealtime()) {
+        stamps[head] = at
         for (i in series.indices) series[i].data[head] = values[i]
-        head = (head + 1) % CAPACITY
-        if (count < CAPACITY) count++
+        head = (head + 1) % capacity
+        if (count < capacity) count++
+        while (count > 0 && at - stamps[(head - count + capacity) % capacity] > windows.last() * 1000L) count--
         invalidate()
     }
 
@@ -79,13 +116,13 @@ class ChartView(ctx: Context) : View(ctx) {
      * 90th percentile of the last [FIT_SAMPLES] samples, so a few wild readings (open heater, contact bounce, tip change) do not
      * stretch the axis; samples far outside the band are left out of the trace (see [onDraw]).
      */
-    private fun updateOhmAxis(oldest: Int) {
+    private fun updateOhmAxis(oldest: Int, count: Int) {
         val d = ohm.data
         val from = maxOf(0, count - FIT_SAMPLES)
         val v = FloatArray(count - from)
         var n = 0
         for (i in from until count) {
-            val x = d[(oldest + i) % CAPACITY]
+            val x = d[(oldest + i) % capacity]
             if (!x.isNaN() && x > MIN_OHM && x < MAX_OHM) v[n++] = x
         }
         if (n < 3) return
@@ -105,21 +142,38 @@ class ChartView(ctx: Context) : View(ctx) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val showOhm = ohm.visible && count >= 2
-        val oldest = (head - count + CAPACITY) % CAPACITY
-        if (showOhm) updateOhmAxis(oldest)
-        val left = 36f * density
-        val right = width - (if (ohm.visible) 36f else 6f) * density
-        val top = 6f * density
-        val bottom = height - 6f * density
+        val end = stamps[(head + capacity - 1) % capacity]
+        val spanMs = seconds * 1000L
+        val first = (head - count + capacity) % capacity
+        var low = 0
+        var high = count
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (stamps[(first + mid) % capacity] < end - spanMs) low = mid + 1 else high = mid
+        }
+        val visibleCount = count - low
+        val oldest = (first + low) % capacity
+        val showOhm = ohm.visible && visibleCount >= 2
+        if (showOhm) updateOhmAxis(oldest,visibleCount)
+        val left = maxOf(44f * density, textPaint.measureText("500") + 18f * density)
+        val right = width - (if (ohm.visible) 44f else 24f) * density
+        val top = 16f * density
+        val bottom = height - 32f * density
         val w = right - left
         val h = bottom - top
         if (w <= 0f || h <= 0f) return
 
+        textPaint.textAlign = Paint.Align.CENTER
+        val divisions = if(seconds % 4 == 0) 4 else 5
+        for (i in 0..divisions) {
+            val label = if(i==divisions) "0 s" else ((i-divisions)*seconds/divisions).toString()
+            canvas.drawText(label,left + w*i/divisions,bottom + 18f*density,textPaint)
+        }
+        textPaint.textAlign = Paint.Align.LEFT
         for (v in 0..500 step 100) {
             val y = bottom - v / 500f * h
             canvas.drawLine(left, y, right, y, gridPaint)
-            canvas.drawText(v.toString(), 2f * density, y + 4f * density, textPaint)
+            canvas.drawText(v.toString(), 12f * density, y + 4f * density, textPaint)
         }
 
         if (showOhm && axInit && axHi > axLo) {
@@ -131,7 +185,8 @@ class ChartView(ctx: Context) : View(ctx) {
             var t = Math.ceil((axLo / step).toDouble()).toFloat() * step
             while (t <= axHi) {
                 val y = bottom - (t - axLo) / (axHi - axLo) * h
-                canvas.drawText(String.format(java.util.Locale.US, if (step < 1f) "%.1f" else "%.0f", t), right + 3f * density, y + 4f * density, textPaint)
+                if (y + 4f * density >= top + 10f * density + textPaint.fontSpacing)
+                    canvas.drawText(String.format(java.util.Locale.US, if (step < 1f) "%.1f" else "%.0f", t), right + 3f * density, y + 4f * density, textPaint)
                 t += step
             }
             canvas.drawText("\u03A9", right + 3f * density, top + 10f * density, textPaint)
@@ -141,13 +196,15 @@ class ChartView(ctx: Context) : View(ctx) {
         canvas.save()
         canvas.clipRect(left, top, right, bottom)
         for (s in series) {
-            if (!s.visible || count < 2) continue
+            if (!s.visible || visibleCount < 2) continue
             path.reset()
             var pen = false
-            for (i in 0 until count) {
-                val raw = s.data[(oldest + i) % CAPACITY]
+            for (i in 0 until visibleCount) {
+                val raw = s.data[(oldest + i) % capacity]
                 if (raw.isNaN()) { pen = false; continue }      // no valid reading (tip removed): gap in the trace
-                val x = left + (CAPACITY - count + i) / (CAPACITY - 1f) * w
+                val index = (oldest + i) % capacity
+                if (i > 0 && stamps[index] - stamps[(index+capacity-1)%capacity] > 500L) pen = false
+                val x = right - (end-stamps[index]).toFloat()/spanMs*w
                 val y: Float
                 if (s.rightAxis) {
                     // no reading (heater off) leaves a gap in the trace
@@ -159,6 +216,7 @@ class ChartView(ctx: Context) : View(ctx) {
                 }
                 if (!pen) { path.moveTo(x, y); pen = true } else path.lineTo(x, y)
             }
+            linePaint.pathEffect = if (s.name == "Set") setDash else null
             linePaint.color = s.color
             canvas.drawPath(path, linePaint)
         }

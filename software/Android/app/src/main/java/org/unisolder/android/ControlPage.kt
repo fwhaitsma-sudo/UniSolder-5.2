@@ -61,8 +61,212 @@ class ControlPage(private val act: Activity, private val link: DeviceLink, priva
         if (t >= 0) sendTemp(t)
     }
 
+    private val auto=act.getSharedPreferences("station_archive",0)
+    private val sync=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val backupStatus=TextView(act)
+    private val autoButton=Button(act)
+    private val localButton=Button(act)
+    private val history=android.util.AtomicFile(java.io.File(act.noBackupFilesDir,"station-history.txt"))
+    private var reading=false
+    @Volatile private var stopped=false
+    @Volatile private var revision=0L
+    private var nextRead=0L
+    private var nextUpload=0L
+    private var uploading=false
+    private fun now()=android.os.SystemClock.elapsedRealtime()
+    private fun destination()=auto.getString("uri",null)
+    private fun source()=if(link.viaBluetooth)"BT-"+link.btAddress else "USB"
+    private fun changed() {
+        revision++
+        nextRead=now()+3500L
+    }
+    private fun updateBackupStatus(note:String?=null) {
+        if(stopped)return
+        val on=destination()!=null
+        autoButton.text=if(on)"Turn auto backup off" else "Set up auto backup"
+        localButton.isEnabled=auto.contains("local")
+        val last=auto.getString("time","Waiting for first backup")
+        backupStatus.text=note ?: when {
+            !on -> "Automatic backup off"
+            auto.getBoolean("pending",false) -> "Saved locally · waiting for storage"
+            else -> "Auto backup on · "+last
+        }
+    }
+    private val rw=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    private fun setupBackup() {
+        val dest=destination()
+        if(dest!=null){
+            AlertDialog.Builder(act).setTitle("Stop automatic backups?")
+                .setMessage("The saved document and local versions will remain. Pending uploads will stop.")
+                .setPositiveButton("Stop"){_,_->
+                    auto.edit().remove("uri").remove("pending").remove("time").apply()
+                    runCatching {act.contentResolver.releasePersistableUriPermission(android.net.Uri.parse(dest),rw)}
+                    updateBackupStatus()
+                }.setNegativeButton("Cancel",null).show()
+            return
+        }
+        val device=info
+        if(!link.connected || device==null || device.protocol<10){
+            toast("Connect via Bluetooth or USB. Full backups require station protocol 10 or later.")
+            return
+        }
+        val identity=source()
+        val warning=if(auto.contains("local") && auto.getString("local",null)!=identity)
+            "Switching connections starts a new local history. Keep your previous document.\n\n" else ""
+
+        AlertDialog.Builder(act).setTitle("Automatic station backup")
+            .setMessage(warning+"Choose Google Drive or another writable location. One document keeps the last 10 versions for this connection. The app checks for changes while open and connected. Use a private folder. No bridge PIN, Wi-Fi password or viewer key is included.")
+            .setPositiveButton("Choose file"){_,_->
+                if(!link.connected || identity!=source())return@setPositiveButton
+                auto.edit().putString("choosing",identity).apply()
+                val name="UniSolder-"+device.major+"."+device.minor+"-"+SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(Date())+".txt"
+                act.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type="text/plain"
+                    addFlags(rw or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    putExtra(Intent.EXTRA_TITLE,name)
+                },REQ_AUTO)
+            }.setNegativeButton("Cancel",null).show()
+    }
+    private fun chooseDestination(uri:android.net.Uri) {
+        val id=auto.getString("choosing",null)?:return
+        try {
+            act.contentResolver.takePersistableUriPermission(uri,rw)
+            auto.edit().putString("uri",uri.toString()).putString("source",id)
+                .remove("choosing").remove("time").putBoolean("pending",false).apply()
+            nextRead=0L
+            nextUpload=0L
+            updateBackupStatus()
+            checkBackup()
+        }catch(e:Exception){
+            toast("Storage did not grant lasting read and write access. Choose another location.")
+        }
+    }
+    private fun readDocument(uri:android.net.Uri):String {
+        val bytes=java.io.ByteArrayOutputStream()
+        requireNotNull(act.contentResolver.openInputStream(uri)).use { input ->
+            val buf=ByteArray(4096)
+            while(true){
+                val n=input.read(buf)
+                if(n<0)break
+                require(bytes.size()+n<=262144)
+                bytes.write(buf,0,n)
+            }
+        }
+        return bytes.toString("UTF-8")
+    }
+    private fun writeDocument(uri:android.net.Uri,text:String) {
+        val resolver=act.contentResolver
+        requireNotNull(resolver.openOutputStream(uri,"wt")).use { it.write(text.toByteArray()) }
+        check(readDocument(uri)==text)
+    }
+    private fun localText()=String(history.readFully(),Charsets.UTF_8)
+    private fun writeLocal(text:String) {
+        val output=history.startWrite()
+        try {
+            output.write(text.toByteArray())
+            history.finishWrite(output)
+        }catch(e:Exception){history.failWrite(output);throw e}
+        check(localText()==text)
+    }
+    private fun checkBackup(){
+        val dest=destination()?:return
+        if(stopped || !link.foreground)return
+        if(!uploading && auto.getBoolean("pending",false) && now()>=nextUpload){
+            uploading=true
+            sync.execute {
+                val result=runCatching {
+                    val text=localText()
+                    StationArchive.decode(text)
+                    check(destination()==dest)
+                    writeDocument(android.net.Uri.parse(dest),text)
+                    if(destination()==dest)auto.edit().putBoolean("pending",false)
+                        .putString("time","File verified "+SimpleDateFormat("dd MMM HH:mm:ss",Locale.US).format(Date())).apply()
+                }
+                ui.post {
+                    uploading=false
+                    nextUpload=if(result.isSuccess)0L else now()+60000L
+                    if(destination()==dest)updateBackupStatus(if(result.isFailure)"Local copy saved · storage check failed. Retrying in 60 s." else null)
+                }
+            }
+        }
+        if(reading || !link.connected || link.busy || now()<nextRead)return
+        val id=source()
+        if(id!=auto.getString("source",null)){updateBackupStatus("Waiting for the original connection");return}
+        val station=info?:return
+        if(station.protocol<10)return
+        val rev=revision
+        val generation=if(link.viaBluetooth)link.sessionFor(link.btAddress) else 0L
+        reading=true
+        nextRead=now()+90000L
+        io.execute {
+            val result=runCatching {
+                check(!link.busy && !stopped && id==source())
+                val data=requireNotNull(link.readSettings())
+                val pid=requireNotNull(link.readPidSlots())
+                val ramp=requireNotNull(readRamp(station.protocol))
+                check(ramp.slots?.size==DeviceLink.RAMP_SLOTS && pid.size==DeviceLink.PID_SLOTS)
+                check(link.connected && !link.busy && source()==id && rev==revision)
+                if(link.viaBluetooth)check(generation!=0L && generation==link.sessionFor(link.btAddress))
+                BackupFile.format(data,station,null,pid,ramp)
+            }
+            ui.post {
+                reading=false
+                if(stopped || destination()!=dest || rev!=revision || station!==info)return@post
+                val snapshot=result.getOrNull()
+                if(snapshot==null){
+                    nextRead=now()+30000L
+                    updateBackupStatus("Incomplete read · previous backup kept. Retrying.")
+                    return@post
+                }
+                sync.execute {
+                    val saved=runCatching {
+                        if(destination()!=dest || stopped)return@runCatching
+                        val prior=if(auto.getString("local",null)==id)StationArchive.decode(localText()) else emptyList()
+                        if(prior.isEmpty() || StationArchive.key(prior.first())!=StationArchive.key(snapshot)){
+                            val text=StationArchive.encode((listOf(snapshot)+prior).take(10))
+                            StationArchive.decode(text)
+                            writeLocal(text)
+                            if(destination()==dest)auto.edit().putString("local",id).putBoolean("pending",true).commit()
+                        } else if(!auto.contains("time"))auto.edit().putBoolean("pending",true).commit()
+                        Unit
+                    }
+                    ui.post {
+                        if(!stopped && destination()==dest){
+                            if(saved.isFailure)updateBackupStatus("Local save failed · previous backup kept")
+                            else {updateBackupStatus();checkBackup()}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private fun showVersions(uri:android.net.Uri?){
+        sync.execute {
+            val versions=runCatching { StationArchive.decode(if(uri==null)localText() else readDocument(uri)) }.getOrNull()
+            ui.post {
+                if(stopped)return@post
+                if(versions==null){toast("Cannot read backup or integrity check failed");return@post}
+                fun review(index:Int){
+                    val parsed=BackupFile.parse(versions[index])?:return
+                    if(!link.connected || link.busy){toast("Connect to the station before restoring");return}
+                    AlertDialog.Builder(act).setTitle("Restore station settings?")
+                        .setMessage(parsed.summary+"\n\nThis overwrites station settings and restarts the station.")
+                        .setPositiveButton("Restore"){_,_->
+                            if(link.connected && !link.busy)restore(parsed.data,parsed.pid,parsed.ramp)
+                        }.setNegativeButton("Cancel",null).show()
+                }
+                if(versions.size==1)review(0) else
+                    AlertDialog.Builder(act).setTitle("Backup history · newest first")
+                        .setItems(versions.map { it.substringAfter("saved=").substringBefore('\n') }.toTypedArray()){_,index->review(index)}
+                        .setNegativeButton("Cancel",null).show()
+            }
+        }
+    }
+
     private val pollTick = object : Runnable {
         override fun run() {
+            checkBackup()
             if (active && link.connected && !link.busy && info != null) {
                 io.execute {
                     val s = link.getState()
@@ -173,10 +377,20 @@ class ControlPage(private val act: Activity, private val link: DeviceLink, priva
         col.addView(rampButton, LinearLayout.LayoutParams(MATCH_P, WRAP_P).also { it.topMargin = dp(8) })
 
         val backupTitle = TextView(act)
-        backupTitle.text = "Settings backup"
+        backupTitle.text = "Cloud & local backups"
         backupTitle.textSize = 18f
         backupTitle.setPadding(0, dp(24), 0, dp(4))
         col.addView(backupTitle)
+        backupStatus.setTextColor(android.graphics.Color.rgb(103,216,189))
+        backupStatus.setPadding(0,dp(8),0,dp(8))
+        col.addView(backupStatus)
+        autoButton.setOnClickListener{setupBackup()}
+        col.addView(autoButton,LinearLayout.LayoutParams(MATCH_P,WRAP_P))
+        localButton.text="Local history"
+        localButton.setOnClickListener{showVersions(null)}
+        col.addView(localButton,LinearLayout.LayoutParams(MATCH_P,WRAP_P))
+        updateBackupStatus()
+        link.onConfigurationWrite={ ui.post { if(!stopped)changed() } }
         val backupNote = TextView(act)
         backupNote.text = "Backs up all station settings, saved PID values and the ramp mode values, active profile and stored profiles to a file; restoring restarts the station."
         col.addView(backupNote)
@@ -213,6 +427,7 @@ class ControlPage(private val act: Activity, private val link: DeviceLink, priva
     }
 
     fun onConnected() {
+        changed()
         info = null
         state = null
         showInfo()
@@ -246,6 +461,7 @@ class ControlPage(private val act: Activity, private val link: DeviceLink, priva
     }
 
     fun onDisconnected() {
+        revision++
         ramp.onDisconnected()
         settings.onDisconnected()
         openSettings(false)
@@ -258,6 +474,9 @@ class ControlPage(private val act: Activity, private val link: DeviceLink, priva
     }
 
     fun destroy() {
+        stopped=true
+        link.onConfigurationWrite=null
+        sync.shutdown()
         ui.removeCallbacks(pollTick)
         ui.removeCallbacks(sendRunnable)
     }
@@ -428,8 +647,8 @@ class ControlPage(private val act: Activity, private val link: DeviceLink, priva
             val ramp = if (data != null) readRamp(i?.protocol ?: 0) else null
             ui.post {
                 saveButton.isEnabled = link.connected
-                if (data == null) {
-                    toast("Could not read the settings from the station")
+                if (data == null || i==null || (i.protocol>=5 && pid==null) || (i.protocol>=9 && ramp==null)) {
+                    toast("Incomplete station data. Retry the backup.")
                 } else {
                     backupText = BackupFile.format(data, i, s, pid, ramp)
                     val name = "unisolder-settings-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".txt"
@@ -452,37 +671,20 @@ class ControlPage(private val act: Activity, private val link: DeviceLink, priva
 
     /** Returns true when the result belonged to this page. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if(requestCode==REQ_AUTO){
+            if(resultCode==Activity.RESULT_OK)data?.data?.let{chooseDestination(it)}
+            return true
+        }
         if (requestCode != REQ_SAVE && requestCode != REQ_RESTORE) return false
         if (resultCode != Activity.RESULT_OK) return true
         val uri = data?.data ?: return true
         if (requestCode == REQ_SAVE) {
             val text = backupText ?: return true
-            try {
-                act.contentResolver.openOutputStream(uri, "w")?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                toast("Settings saved")
-                AppLog.info("Settings saved to a file")
-            } catch (e: Exception) {
-                toast("Could not save the file: " + e.message)
+            sync.execute {
+                val ok=runCatching {writeDocument(uri,text)}.isSuccess
+                ui.post {if(!stopped)toast(if(ok)"Backup file verified" else "Could not verify backup file")}
             }
-        } else {
-            val text = try {
-                act.contentResolver.openInputStream(uri)?.use { String(it.readBytes(), Charsets.UTF_8) }
-            } catch (e: Exception) {
-                null
-            }
-            val parsed = if (text == null) null else BackupFile.parse(text)
-            if (parsed == null) {
-                AlertDialog.Builder(act).setTitle("Restore settings")
-                    .setMessage("This is not a UniSolder settings file.")
-                    .setPositiveButton("OK", null).show()
-            } else {
-                AlertDialog.Builder(act).setTitle("Restore settings")
-                    .setMessage("Write the settings from this file to the station?\n\n" + parsed.summary + "\n\nThe station restarts afterwards.")
-                    .setPositiveButton("Restore") { _, _ -> restore(parsed.data, parsed.pid, parsed.ramp) }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-        }
+        } else showVersions(uri)
         return true
     }
 
@@ -545,6 +747,7 @@ class ControlPage(private val act: Activity, private val link: DeviceLink, priva
     }
 
     companion object {
+        const val REQ_AUTO = 7140
         const val REQ_SAVE = 2
         const val REQ_RESTORE = 3
         private const val MATCH_P = ViewGroup.LayoutParams.MATCH_PARENT
@@ -565,7 +768,7 @@ object BackupFile {
         val sb = StringBuilder()
         sb.append("UniSolder settings backup\n")
         sb.append("version=1\n")
-        sb.append("saved=").append(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())).append('\n')
+        sb.append("saved=").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())).append('\n')
         if (info != null) sb.append("firmware=").append(info.major).append('.').append(info.minor).append(" board=").append(info.boardName).append('\n')
         if (state != null) sb.append("set=").append(state.set).append('\n')
         sb.append("data=")
@@ -660,5 +863,34 @@ object BackupFile {
             if (ramp.slots != null) summary += "\nStored profiles: " + ramp.slots.size + " (profiles in the station that are not in the file are deleted)"
         }
         return Parsed(out, summary, pid, ramp)
+    }
+}
+
+/** A single user-selected document, ten complete versions. Check the complete archive and parse each version before offering a restore. */
+private object StationArchive {
+    private const val MAGIC="UniSolder history 1"
+    fun key(text:String)=text.lineSequence().filterNot{it.startsWith("saved=")}.joinToString("\n")
+    private fun hash(bytes:ByteArray)=java.security.MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+    fun encode(items:List<String>):String {
+        require(items.size in 1..10)
+        val body=items.joinToString("\n"){java.util.Base64.getEncoder().encodeToString(it.toByteArray())}
+        return MAGIC+"\n"+hash(body.toByteArray())+"\n"+body+"\n"
+    }
+    fun decode(text:String):List<String> {
+        if(!text.startsWith(MAGIC)){
+            require(BackupFile.parse(text)!=null)
+            return listOf(text)
+        }
+        val lines=text.trimEnd().lines()
+        require(lines.size in 3..12 && lines[0]==MAGIC)
+        val body=lines.drop(2).joinToString("\n")
+        require(lines[1]==hash(body.toByteArray()))
+        return lines.drop(2).map {
+            val value=String(java.util.Base64.getDecoder().decode(it),Charsets.UTF_8)
+            val parsed=requireNotNull(BackupFile.parse(value))
+            require(parsed.pid!=null && parsed.ramp?.slots!=null)
+            value
+        }
     }
 }

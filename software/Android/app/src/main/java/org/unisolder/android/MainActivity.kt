@@ -44,7 +44,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
     private lateinit var connectButton: Button
     private lateinit var controlPage: ControlPage
     private lateinit var toolsPage: ToolsPage
-    private lateinit var dashboard: DashboardView
     private lateinit var recordButton: Button
     private lateinit var prefs: Prefs
     private lateinit var pidTools: PidTools
@@ -53,6 +52,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     // live page
     private lateinit var readout: TextView
+    private lateinit var setValue: TextView
     private lateinit var powerText: TextView
     private lateinit var powerBar: ProgressBar
     private lateinit var chart: ChartView
@@ -115,11 +115,13 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     override fun onResume() {
         super.onResume()
+        link.foreground=true
         ui.removeCallbacks(pollTick)
         ui.post(pollTick)
     }
 
     override fun onPause() {
+        link.foreground=false
         ui.removeCallbacks(pollTick)
         super.onPause()
     }
@@ -130,6 +132,8 @@ class MainActivity : Activity(), DeviceLink.Listener {
     }
 
     override fun onDestroy() {
+        pendingWifi?.dismiss()
+        pendingWifi=null
         controlPage.destroy()
         toolsPage.recorder.stop()
         AppLog.listener = null
@@ -141,9 +145,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (dashboard.visibility == View.VISIBLE) {
-            closeDashboard()
-        } else if (controlPage.closeSettings()) {
+        if (controlPage.closeSettings()) {
             // the settings page was open: closed it
         } else if (updating) {
             Toast.makeText(this, "Firmware update in progress", Toast.LENGTH_SHORT).show()
@@ -156,35 +158,33 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     // ------------------------------------------------------------------ UI
 
+    private fun panel(fill: String = "#13171C", radius: Int = 17) =
+        android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.parseColor(fill))
+            cornerRadius = dp(radius).toFloat()
+            setStroke(dp(1),Color.parseColor("#252A32"))
+        }
+
     private fun buildUi() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
 
-        val statusRow = LinearLayout(this)
-        statusRow.orientation = LinearLayout.HORIZONTAL
-        statusRow.gravity = Gravity.CENTER_VERTICAL
-        statusRow.setPadding(dp(12), dp(8), dp(12), dp(4))
         statusText = TextView(this)
         statusText.text = "Not connected"
-        statusText.textSize = 16f
-        statusRow.addView(statusText, LinearLayout.LayoutParams(0, WRAP, 1f))
+        root.addView(liveHeader(statusText))
         connectButton = Button(this)
-        connectButton.text = "Connect"
+        connectButton.text = "Retry"
         connectButton.setOnClickListener { link.retry() }
-        statusRow.addView(connectButton)
-        btButton = Button(this)
-        btButton.setOnClickListener {
-            // with the cable connected the button only shows the connection type
-            if (!(link.connected && !link.viaBluetooth)) chooseBluetooth()
+        fun strip(row:LinearLayout) = android.widget.HorizontalScrollView(this).apply {
+            isFillViewport=true
+            addView(row, FrameLayout.LayoutParams(WRAP,WRAP))
         }
+        root.addView(connectionBar())
         updateBtButton()
-        statusRow.addView(btButton)
-        root.addView(statusRow)
 
         val content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
         toolsPage = ToolsPage(this, io, prefs)
-        dashboard = DashboardView(this) { closeDashboard() }
         pages.add(buildLivePage())
         controlPage = ControlPage(this, link, io)
         pages.add(controlPage.view)
@@ -215,11 +215,10 @@ class MainActivity : Activity(), DeviceLink.Listener {
             tlp.setMargins(dp(2), dp(2), dp(2), dp(2))
             tabBar.addView(b, tlp)
         }
-        root.addView(tabBar)
+        root.addView(strip(tabBar))
 
         val frame = FrameLayout(this)
         frame.addView(root, FrameLayout.LayoutParams(MATCH, MATCH))
-        frame.addView(dashboard, FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(frame)
         spaceButtons(frame)
         toolsPage.onRecordingChanged = { on -> recordButton.text = if (on) "Stop rec" else "Record" }
@@ -230,7 +229,8 @@ class MainActivity : Activity(), DeviceLink.Listener {
     private fun showPage(index: Int) {
         for (i in pages.indices) {
             pages[i].visibility = if (i == index) View.VISIBLE else View.GONE
-            tabs[i].alpha = if (i == index) 1f else 0.55f
+            tabs[i].setTextColor(Color.parseColor(if(i==index) "#FFB454" else "#AAB4C0"))
+            tabs[i].background = panel(if(i==index) "#30251B" else "#13171C",10)
         }
         if (::controlPage.isInitialized) controlPage.setActive(index == 1)
         if (::toolsPage.isInitialized) toolsPage.setActive(index == 3)
@@ -241,24 +241,57 @@ class MainActivity : Activity(), DeviceLink.Listener {
         page.orientation = LinearLayout.VERTICAL
         page.setPadding(dp(8), 0, dp(8), dp(4))
 
-        readout = TextView(this)
-        readout.textSize = 22f
+        val compact = resources.configuration.screenHeightDp < 540
+        val metrics = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = panel()
+            setPadding(dp(14),dp(if(compact) 3 else 12),dp(14),dp(if(compact) 2 else 10))
+        }
+        val stats = LinearLayout(this)
+        fun metric(title:String): TextView {
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(TextView(this).apply {
+                text = title
+                textSize = 13f
+                setTextColor(Color.parseColor("#AAB4C0"))
+            })
+            stats.addView(col,LinearLayout.LayoutParams(0,WRAP,1f))
+            return TextView(this).also { col.addView(it) }
+        }
+        readout = metric("Tip temperature")
+        setValue = metric("Setpoint")
+        setValue.text = "—"
+        setValue.setTextColor(Color.parseColor("#82C7FF"))
+        setValue.textSize = if(compact) 19f else 24f
+        setValue.setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+        readout.setTextColor(Color.parseColor("#FFB454"))
+        readout.setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+        readout.maxLines = 1
+        readout.setAutoSizeTextTypeUniformWithConfiguration(15,if(compact) 21 else 33,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        metrics.addView(stats)
+        page.addView(metrics)
+
         readout.text = "No data"
-        readout.setPadding(dp(4), dp(4), dp(4), dp(4))
-        page.addView(readout)
+        for (value in listOf(readout,setValue)) {
+            value.layoutParams=LinearLayout.LayoutParams(MATCH,dp(if(compact) 32 else 46))
+            value.gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            value.maxLines=1
+        }
+
 
         // heater power: 100% is the heater on all the time
         val powerRow = LinearLayout(this)
         powerRow.orientation = LinearLayout.HORIZONTAL
         powerRow.gravity = Gravity.CENTER_VERTICAL
-        powerRow.setPadding(dp(4), 0, dp(4), dp(4))
+        powerRow.setPadding(0, 0, 0, dp(4))
         val powerLabel = TextView(this)
-        powerLabel.text = "Heater"
-        powerLabel.textSize = 16f
+        powerLabel.text = "Heater duty"
+        powerLabel.setTextColor(Color.parseColor("#AAB4C0"))
+        powerLabel.textSize = 13f
         powerRow.addView(powerLabel)
         powerBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         powerBar.max = 100
-        powerBar.progressTintList = ColorStateList.valueOf(Color.rgb(255, 193, 7))
+        powerBar.progressTintList = ColorStateList.valueOf(Color.rgb(103, 216, 189))
         val barParams = LinearLayout.LayoutParams(0, dp(14), 1f)
         barParams.setMargins(dp(10), 0, dp(10), 0)
         powerRow.addView(powerBar, barParams)
@@ -269,13 +302,15 @@ class MainActivity : Activity(), DeviceLink.Listener {
         powerText.gravity = Gravity.END
         powerText.text = "—"
         powerRow.addView(powerText)
-        page.addView(powerRow)
+        powerText.setTextColor(Color.parseColor("#67D8BD"))
+        metrics.addView(powerRow)
 
         chart = ChartView(this)
-        page.addView(chart, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        chart.background = panel()
+        page.addView(chart, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin=dp(8) })
 
         val grid = GridLayout(this)
-        grid.columnCount = 5
+        grid.columnCount = if(compact) 5 else 3
         for (s in chart.series) {
             val chip = TextView(this)
             chip.text = "● " + s.name
@@ -283,17 +318,17 @@ class MainActivity : Activity(), DeviceLink.Listener {
             chip.textSize = 13f
             chip.setPadding(dp(5), dp(8), dp(5), dp(8))
             chip.maxLines = 1
-            chip.alpha = if (s.visible) 1f else 0.3f
+            chip.alpha = if (s.visible) 1f else 0.66f
             chip.setOnClickListener {
                 s.visible = !s.visible
-                chip.alpha = if (s.visible) 1f else 0.3f
+                chip.alpha = if (s.visible) 1f else 0.66f
                 chart.invalidate()
             }
-            grid.addView(chip)
+            grid.addView(chip, GridLayout.LayoutParams().apply { columnSpec=GridLayout.spec(GridLayout.UNDEFINED,1f) })
         }
-        page.addView(grid)
+        page.addView(android.widget.HorizontalScrollView(this).apply { isFillViewport=true; addView(grid) })
 
-        val buttons = LinearLayout(this)
+        val buttons = LinearLayout(this).apply { tag="actions" }
         buttons.orientation = LinearLayout.HORIZONTAL
         pauseButton = Button(this)
         pauseButton.text = "Pause"
@@ -306,10 +341,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
         recordButton.text = "Record"
         recordButton.setOnClickListener { toolsPage.toggleRecording() }
         buttons.addView(recordButton, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val dashButton = Button(this)
-        dashButton.text = "Dashboard"
-        dashButton.setOnClickListener { openDashboard() }
-        buttons.addView(dashButton, LinearLayout.LayoutParams(0, WRAP, 1f))
+        buttons.addView(chart.windowPicker(), LinearLayout.LayoutParams(0, WRAP, 1f))
         page.addView(buttons)
         return page
     }
@@ -368,6 +400,78 @@ class MainActivity : Activity(), DeviceLink.Listener {
     }
 
     private lateinit var btButton: Button
+
+    internal fun liveHeader(statusText:TextView,inset:Int=0):LinearLayout {
+        val statusRow = LinearLayout(this)
+        statusRow.orientation = LinearLayout.HORIZONTAL
+        statusRow.gravity = Gravity.CENTER_VERTICAL
+        statusRow.setPadding(dp(12)-inset, dp(8), dp(12)-inset, dp(4))
+        val brand = TextView(this).apply {
+            text = android.text.SpannableString("UniSolder").apply {
+                setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#FFB454")),3,9,33)
+            }
+            textSize = 19f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(0,0,dp(8),0)
+        }
+        statusRow.addView(brand)
+        statusText.textSize = 12f
+        statusText.gravity = Gravity.CENTER
+        statusText.maxLines = 2
+        statusRow.addView(statusText, LinearLayout.LayoutParams(0, WRAP, 1f))
+        statusRow.isBaselineAligned=false
+        statusText.setPadding(dp(3),dp(5),dp(3),dp(5))
+        return statusRow
+    }
+
+    internal fun statusPanel(live:Boolean) = panel(if(live) "#10312C" else "#191E24",18)
+
+    internal fun markRoute(button:Button, live:Boolean) {
+        if(button.isSelected==live)return
+        button.isSelected=live
+        if(live) button.background=panel("#10312C",14)
+        else button.setBackgroundResource(R.drawable.monitor_button)
+        button.setTextColor(if(live) Color.parseColor("#67D8BD") else Color.WHITE)
+    }
+
+    internal fun connectionBar(wifi:Button?=null, close:(()->Unit)?=null):View {
+        val row=LinearLayout(this).apply {
+            tag="routes"
+            val inset=if(wifi==null)dp(8) else 0
+            setPadding(inset,0,inset,0)
+        }
+        fun add(b:Button) { row.addView(b,LinearLayout.LayoutParams(WRAP,dp(48),1f)) }
+        if(wifi==null)add(connectButton)
+        val local=Button(this).apply {
+            text="Bluetooth"
+            setOnClickListener {
+                if(close!=null) {
+                    close()
+                    window.decorView.post { showPage(0) }
+                    if(!link.connected) {
+                        if(link.btEnabled && link.btAddress.isNotEmpty())link.retry() else chooseBluetooth()
+                    }
+                } else if(!link.connected || link.viaBluetooth) chooseBluetooth()
+            }
+        }
+        if(wifi==null)btButton=local
+        add(local)
+        add((wifi ?: Button(this)).apply {
+            text="Wi-Fi"
+            if(wifi==null)setOnClickListener { quickWifi() }
+            else isClickable=false
+        })
+        add(Button(this).apply {
+            text="Settings"
+            setOnClickListener { close?.invoke(); window.decorView.post { wifiSetupDialog() } }
+        })
+        if(wifi!=null)spaceButtons(row)
+        return android.widget.HorizontalScrollView(this).apply {
+            isFillViewport=true
+            addView(row,FrameLayout.LayoutParams(WRAP,WRAP))
+        }
+    }
     private lateinit var moreStatus: TextView
     private lateinit var moreToggle: Button
 
@@ -425,6 +529,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     /** Hidden while Bluetooth is locked. Otherwise it names the connection in use: "USB" (does nothing) or "Bluetooth" (opens the bridge settings). */
     private fun updateBtButton() {
+        markRoute(btButton,link.connected)
         if (!link.btEnabled) {
             btButton.visibility = View.GONE
             return
@@ -490,6 +595,17 @@ class MainActivity : Activity(), DeviceLink.Listener {
         fwProgress.progressTintList = ColorStateList.valueOf(Color.rgb(255, 193, 7))   // yellow, like the sliders
         col.addView(fwProgress, LinearLayout.LayoutParams(MATCH, WRAP))
 
+        col.addView(Button(this).apply {
+            text="Authorize ESP32 update"
+            setOnClickListener {
+                if(updating || !link.connected || !link.viaBluetooth) {
+                    showMessage("ESP32","Connect via Bluetooth and finish any current update first.")
+                } else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type="*/*"
+                },5281)
+            }
+        })
         logView = TextView(this)
         logView.typeface = Typeface.MONOSPACE
         logView.textSize = 11f
@@ -506,24 +622,31 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     /** Makes the buttons a little smaller and gives each a gap, so neighbouring buttons do not run into each other. */
     private fun spaceButtons(v: View) {
+        if (v is LinearLayout && v.orientation == LinearLayout.HORIZONTAL) v.isBaselineAligned=false
         if (v is Button) {
+            val group=(v.parent as? View)?.tag
+            val route=group=="routes"
+            val compact=route || group=="actions" || v.tag=="tab"
+            v.gravity=Gravity.CENTER
             val lp = v.layoutParams
             if (lp is ViewGroup.MarginLayoutParams) {
-                // every button gets at least this much space on each side (the tab buttons have 2 dp each side)
-                val none = lp.leftMargin == 0 && lp.rightMargin == 0 && lp.topMargin == 0 && lp.bottomMargin == 0
-                val m = dp(if (none) 6 else 4)
+                val m = dp(if(v.tag=="tab") 2 else 4)
                 lp.setMargins(maxOf(lp.leftMargin, m), maxOf(lp.topMargin, m), maxOf(lp.rightMargin, m), maxOf(lp.bottomMargin, m))
                 v.layoutParams = lp
             }
             v.textSize = minOf(v.textSize / resources.displayMetrics.scaledDensity, 14f)
             if (v.tag != "multiline") {
-                v.minHeight = dp(40)
-                v.minimumHeight = dp(40)
+                v.minHeight = dp(44)
+                v.minimumHeight = dp(44)
             }
             v.minWidth = 0
             v.minimumWidth = 0
-            if (v.tag == "tab") v.setPadding(dp(6), dp(4), dp(6), dp(4)) else v.setPadding(dp(8), dp(4), dp(8), dp(4))
-            if (v.tag != "multiline" && v.text.length <= 12) v.maxLines = 1
+            val inset=dp(if(compact) 5 else 8)
+            v.setPadding(inset,dp(4),inset,dp(4))
+            if(compact) {
+                v.maxLines=1
+                if(group=="actions") v.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+            }
         }
         if (v is ViewGroup) for (i in 0 until v.childCount) spaceButtons(v.getChildAt(i))
     }
@@ -566,6 +689,375 @@ class MainActivity : Activity(), DeviceLink.Listener {
             .show()
     }
 
+    private val wifiPermission = 6174
+    private var setupAfterPermission = false
+    private var pendingWifi: AlertDialog? = null
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun quickWifi(setupOnly: Boolean = false) {
+        if(pendingWifi!=null || isFinishing || isDestroyed)return
+        if(!setupOnly && !link.connected && ViewerStore.has(this,link.btAddress)){
+            PrivateMonitor(this,link,toolsPage,controlPage,viewer=true){monitorSample}.show()
+            return
+        }
+        if(link.connected && !link.viaBluetooth) {
+            showMessage("Wi-Fi","Unplug USB first. Bluetooth authorizes the secure Wi-Fi session.")
+            return
+        }
+        if(Build.VERSION.SDK_INT>=31 && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED) {
+            setupAfterPermission=setupOnly
+            requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT),wifiPermission)
+            return
+        }
+        val adapter=android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+        if(adapter==null || !adapter.isEnabled) {
+            showMessage("Wi-Fi","Turn on Bluetooth to authorize this session, then tap Wi-Fi.")
+            return
+        }
+        if(!link.viaBluetooth) {
+            val devices=adapter.bondedDevices.toList().sortedBy { it.name?:"" }
+            if(devices.isEmpty()){
+                showMessage("Wi-Fi","Pair the UniSolder bridge in Android Bluetooth settings first.")
+                return
+            }
+            if(!link.btEnabled || devices.none { it.address==link.btAddress }){
+                AlertDialog.Builder(this).setTitle("Choose the paired UniSolder bridge")
+                    .setItems(devices.map{(it.name?:"Bridge")+"\n"+it.address}.toTypedArray()){_,index->
+                        wifiPin(devices[index].address,setupOnly)
+                    }.setNegativeButton("Cancel",null).show()
+                return
+            }
+            if(!setupOnly && link.btPin.length!=8){ wifiPin(link.btAddress,false); return }
+        }
+        val wait=AlertDialog.Builder(this).setTitle(if(setupOnly)"Settings" else "Private Wi-Fi")
+            .setMessage("Connecting to the Bluetooth bridge…")
+            .setNegativeButton("Cancel",null).show()
+        pendingWifi=wait
+        wait.setOnDismissListener { if(pendingWifi===wait)pendingWifi=null }
+        val deadline=android.os.SystemClock.elapsedRealtime()+20000L
+        fun active()=pendingWifi===wait && wait.isShowing && !isDestroyed && !isFinishing
+        fun finish() { pendingWifi=null; wait.dismiss() }
+        fun checkBridge(wake:Boolean) {
+            if(!active())return
+            wait.setMessage("Checking the station network…")
+            io.execute {
+                val result=runCatching { link.wifiRequest(if(wake)"ON" else "STATUS") }.getOrDefault("Connection interrupted")
+                runOnUiThread {
+                    if(!active())return@runOnUiThread
+                    val status=result.substringAfterLast('\n')
+                    val current=result.startsWith("Bridge 1.5") || result.startsWith("Bridge 1.3") || result.startsWith("Bridge US52C-OTA-1.3")
+                    when {
+                        !link.viaBluetooth || !link.connected -> { finish();showMessage("Wi-Fi","Bluetooth disconnected. Tap Wi-Fi to retry.") }
+                        status.startsWith("Connected ") && current -> {
+                            finish()
+                            PrivateMonitor(this,link,toolsPage,controlPage){monitorSample}.show()
+                        }
+                        android.os.SystemClock.elapsedRealtime()>=deadline -> {finish();wifiSetupDialog()}
+                        current && !wake && status.startsWith("Wi-Fi off") -> checkBridge(true)
+                        current && (wake || status.startsWith("Connecting")) ->
+                            ui.postDelayed({checkBridge(false)},1000)
+                        else -> {finish();wifiSetupDialog()}
+                    }
+                }
+            }
+        }
+        fun awaitBluetooth() {
+            if(!active())return
+            when {
+                link.connected && link.viaBluetooth -> {
+                    if(setupOnly){finish();wifiSetupDialog()}
+                    else if(link.btPin.length!=8){finish();askNewPin()}
+                    else checkBridge(false)
+                }
+                statusText.text.toString().contains("wrong PIN",true) -> {finish();wifiPin(link.btAddress,setupOnly)}
+                android.os.SystemClock.elapsedRealtime()>=deadline || link.connected -> {
+                    finish()
+                    showMessage("Wi-Fi","Bridge unavailable. Check Bluetooth and the station, then retry.")
+                }
+                else -> ui.postDelayed({awaitBluetooth()},250)
+            }
+        }
+        if(!link.connected)link.retry()
+        awaitBluetooth()
+    }
+
+    private fun wifiPin(address:String,setupOnly:Boolean) {
+        val pin=android.widget.EditText(this).apply {
+            hint="Bridge PIN"
+            inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            isSaveEnabled=false
+        }
+        AlertDialog.Builder(this).setTitle("Authorize Wi-Fi via Bluetooth")
+            .setMessage("Enter the existing bridge PIN. The app remembers this bridge and PIN for reconnecting.")
+            .setView(pin).setPositiveButton("Connect"){_,_->
+                val entered=pin.text.toString()
+                if(!entered.matches(Regex("[0-9]{4,8}"))){
+                    showMessage("Bridge PIN","Enter 4–8 digits. The private dashboard needs 8.")
+                }else {
+                    link.btPin=entered
+                    link.btAddress=address
+                    link.btEnabled=true
+                    updateBtButton()
+                    statusText.text="Connecting…"
+                    quickWifi(setupOnly)
+                }
+            }.setNegativeButton("Cancel",null).show()
+    }
+
+    private var lastSignal:Triple<String,Int,Long>?=null
+    internal fun rememberSignal(station:String,rssi:Int) {
+        if(rssi in -127..-1)lastSignal=Triple(station,rssi,android.os.SystemClock.elapsedRealtime())
+    }
+    private val networkPrefs by lazy { getSharedPreferences("network_display",MODE_PRIVATE) }
+
+    private fun offerViewer(address:String, session:Long, done:(String)->Unit) {
+        if(session==0L || link.sessionFor(address)!=session || isFinishing || isDestroyed)return
+        AlertDialog.Builder(this).setTitle("Pair Wi-Fi viewer?")
+            .setMessage("Allow this phone to view the station over local Wi-Fi outside Bluetooth range? This replaces any previous viewer. Control still requires Bluetooth.")
+            .setPositiveButton("Pair"){_,_->
+                io.execute {
+                    val result=runCatching {
+                        check(link.sessionFor(address)==session && link.btPin.length==8)
+                        val frame=link.pairViewer()
+                        try {
+                            check(link.sessionFor(address)==session)
+                            ViewerStore.save(this,address,frame)
+                        } finally { frame.fill(0) }
+                        "Viewer paired"
+                    }.getOrElse { "Pairing not confirmed. Check Wi-Fi and the 8-digit bridge PIN." }
+                    runOnUiThread { if(!isFinishing && !isDestroyed)done(result) }
+                }
+            }.setNegativeButton("Not now"){_,_->done("")}
+            .setOnCancelListener { done("") }.show()
+    }
+
+    private fun suggestViewer() {
+        val address=link.btAddress
+        val session=link.sessionFor(address)
+        fun eligible()=session!=0L && link.sessionFor(address)==session && link.btPin.length==8 &&
+            !isFinishing && !isDestroyed && !updating && pendingWifi==null && hasWindowFocus() &&
+            !ViewerStore.has(this,address) && !networkPrefs.contains("asked.$address")
+        if(!eligible())return
+        io.execute {
+            val reply=runCatching { if(link.sessionFor(address)==session)link.wifiRequest("STATUS") else "" }.getOrDefault("")
+            runOnUiThread {
+                if(eligible() && reply.startsWith("Bridge 1.5a") && reply.contains("\nConnected ")) {
+                    networkPrefs.edit().putBoolean("asked.$address",true).apply()
+                    offerViewer(address,session){ if(it.isNotBlank())Toast.makeText(this,it,Toast.LENGTH_LONG).show() }
+                }
+            }
+        }
+    }
+
+    private fun wifiSetupDialog() {
+        val address=link.btAddress
+        val session=link.sessionFor(address)
+        fun online()=session!=0L && link.sessionFor(address)==session
+        val dialog=android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar)
+        fun col()=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        val root=col().apply { setBackgroundColor(Color.parseColor("#090B0E"));setPadding(dp(16),dp(12),dp(16),dp(12)) }
+        val box=col()
+        fun label(t:String,size:Int=14,color:String="#AAB4C0")=TextView(this).apply {
+            text=t;textSize=size.toFloat();setTextColor(Color.parseColor(color));setPadding(0,dp(6),0,dp(6))
+        }
+        fun section(name:String)=col().apply {
+            background=panel()
+            setPadding(dp(14),dp(8),dp(14),dp(12))
+            addView(label(name,17,"#FFB454").apply { setTypeface(Typeface.DEFAULT,Typeface.BOLD) })
+            box.addView(this,LinearLayout.LayoutParams(MATCH,WRAP).apply { bottomMargin=dp(12) })
+        }
+        fun LinearLayout.action(title:String,fn:()->Unit)=Button(this@MainActivity).also { b->
+            b.text=title;b.textSize=14f;b.isAllCaps=false;b.minHeight=dp(46)
+            b.setOnClickListener { fn() }
+            addView(b,LinearLayout.LayoutParams(MATCH,WRAP).apply {topMargin=dp(6)})
+        }
+        root.addView(label("Settings",23,"#FFFFFF").apply { setTypeface(Typeface.DEFAULT,Typeface.BOLD) })
+        root.addView(ScrollView(this).apply{addView(box)},LinearLayout.LayoutParams(MATCH,0,1f))
+        val feedback=label("",14,"#67D8BD")
+        root.addView(feedback)
+        root.action("Close"){dialog.dismiss()}
+        dialog.setContentView(root)
+        val wifi=section("Wi-Fi")
+        val toggle=android.widget.Switch(this).apply { text="Station Wi-Fi";minHeight=dp(44);isEnabled=false }
+        wifi.addView(toggle)
+        val state=label(if(online())"Checking…" else "Connect Bluetooth to manage the station.")
+        wifi.addView(state)
+        val viewer=label("")
+        wifi.addView(viewer)
+        val editor=col().apply {visibility=View.GONE}
+        val advanced=col().apply {visibility=View.GONE}
+        val ssid=android.widget.EditText(this).apply { hint="2.4 GHz SSID";setSingleLine() }
+        val key=android.widget.EditText(this).apply {
+            hint="Password";isSaveEnabled=false
+            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val diagnostic=label("",12)
+        var busy=false
+        var connected=false
+        var saved=false
+        var enabled=false
+        var ready=false
+        var prompted=false
+        var next=0L
+        lateinit var pair:Button
+        lateinit var change:Button
+        lateinit var revoke:Button
+        lateinit var forget:Button
+        fun sync(){
+            val known=ViewerStore.has(this,address)
+            val ok=online() && !busy
+            viewer.text=if(known)"Viewer key saved on this phone" else "Viewer not paired on this phone"
+            pair.visibility=if(known)View.GONE else View.VISIBLE
+            pair.isEnabled=ok && connected
+            change.isEnabled=ok
+            revoke.isEnabled=ok
+            forget.isEnabled=ok && saved
+            toggle.isChecked=enabled
+            toggle.isEnabled=ok && saved
+            for(i in 0 until editor.childCount)editor.getChildAt(i).isEnabled=ok
+            if(!online()) state.text="Connect Bluetooth to manage the station."
+        }
+        fun pairNow(){
+            if(!online() || busy)return
+            if(link.btPin.length!=8){feedback.text="Set an 8-digit PIN under Bluetooth first.";return}
+            busy=true;sync()
+            networkPrefs.edit().putBoolean("asked.$address",true).apply()
+            offerViewer(address,session){ result->
+                busy=false
+                if(dialog.isShowing){feedback.text=result;sync()}
+            }
+        }
+        fun request(cmd:String="STATUS",name:String=""){
+            if(!online() || busy)return
+            busy=true
+            if(cmd!="STATUS"){feedback.text="Updating…";sync()}
+            io.execute {
+                val result=runCatching {
+                    check(link.sessionFor(address)==session)
+                    link.wifiRequest(cmd)
+                }.getOrDefault("Connection interrupted")
+                runOnUiThread {
+                    busy=false
+                    val line=result.substringAfterLast('\n')
+                    val success=result.startsWith("Bridge ") && !line.startsWith("Request failed")
+                    if(cmd=="VIEWOFF" && result=="Viewer revoked" && ViewerStore.has(this,address))ViewerStore.forget(this)
+                    if(success && cmd=="FORGET" && line=="No network saved"){
+                        networkPrefs.edit().remove("ssid.$address").apply()
+                        if(ViewerStore.has(this,address))ViewerStore.forget(this)
+                        lastSignal=null
+                    }
+                    if(success && name.isNotEmpty()){
+                        networkPrefs.edit().putString("ssid.$address",name).apply()
+                        lastSignal=null
+                    }
+                    if(!dialog.isShowing)return@runOnUiThread
+                    if(cmd!="STATUS") feedback.text=if(cmd=="VIEWOFF")result else if(success)"" else line
+                    if(success){
+                        diagnostic.text=result.substringBefore('\n')
+                        saved=line!="No network saved"
+                        connected=line.startsWith("Connected ")
+                        enabled=connected || line.startsWith("Connecting")
+                        val title=when {
+                            connected->"Connected  ·  "+line.substringAfter("http://").trimEnd('/')
+                            enabled->"Connecting…"
+                            else->line
+                        }
+                        val configured=networkPrefs.getString("ssid.$address",null)
+                        val sample=lastSignal?.takeIf{it.first==address && connected}
+                        state.text=title+(if(saved && configured!=null)"\nLast configured here  ·  $configured" else "")+
+                            (if(sample!=null)"\nLast signal  ·  ${sample.second} dBm  ·  ${(android.os.SystemClock.elapsedRealtime()-sample.third)/1000}s ago" else "")
+                        if(cmd=="FORGET" || name.isNotEmpty())editor.visibility=View.GONE
+                        ready=result.startsWith("Bridge 1.5a") && connected
+                    } else if(cmd=="STATUS"){state.text=line;connected=false;saved=false;ready=false}
+                    sync()
+                    next=android.os.SystemClock.elapsedRealtime()+if(enabled && !connected)1500L else 5000L
+                    if(ready && !prompted && !ViewerStore.has(this,address) && !networkPrefs.contains("asked.$address") && link.btPin.length==8 && dialog.window?.decorView?.hasWindowFocus()==true){
+                        prompted=true;pairNow()
+                    }
+                }
+            }
+        }
+        fun scan(){
+            if(busy || !online())return
+            busy=true;feedback.text="Scanning…";sync()
+            io.execute {
+                val rows=runCatching { check(link.sessionFor(address)==session);link.scanWifi() }.getOrNull()
+                runOnUiThread {
+                    busy=false
+                    if(!dialog.isShowing)return@runOnUiThread
+                    sync()
+                    feedback.text=if(rows.isNullOrEmpty())"Enter the network name manually or scan again." else ""
+                    if(!rows.isNullOrEmpty() && online())AlertDialog.Builder(this).setTitle("2.4 GHz networks")
+                        .setItems(rows.map{it.second}.toTypedArray()){_,pos->
+                            ssid.setText(rows[pos].first);key.text.clear();key.requestFocus()
+                        }.setNegativeButton("Enter manually",null).show()
+                }
+            }
+        }
+        pair=wifi.action("Pair Wi-Fi viewer"){pairNow()}
+        change=wifi.action("Change network"){
+            if(editor.visibility==View.VISIBLE){key.text.clear();editor.visibility=View.GONE}
+            else {editor.visibility=View.VISIBLE;scan()}
+        }
+        wifi.addView(editor)
+        editor.addView(ssid)
+        editor.addView(key)
+        editor.action("Choose network"){scan()}
+        editor.action("Save and connect"){
+            if(busy || !online())return@action
+            val name=ssid.text.toString()
+            val s=name.toByteArray()
+            val k=key.text.toString().toByteArray()
+            fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
+            if(s.size !in 1..32 || k.size !in 8..63 || k.any{it.toInt() !in 32..126}){
+                feedback.text="SSID 1–32 bytes, password 8–63 printable ASCII characters."
+            } else {
+                key.text.clear()
+                request("SET:"+hex(s)+":"+hex(k),name)
+            }
+            k.fill(0)
+        }
+        toggle.setOnClickListener {
+            val command=if(toggle.isChecked)"ON" else "OFF"
+            toggle.isChecked=enabled
+            request(command)
+        }
+        wifi.action("Advanced"){
+            advanced.visibility=if(advanced.visibility==View.VISIBLE)View.GONE else View.VISIBLE
+        }
+        wifi.addView(advanced)
+        advanced.addView(diagnostic)
+        val repair=advanced.action("Replace viewer pairing"){pairNow()}
+        revoke=advanced.action("Revoke Wi-Fi viewer"){
+            AlertDialog.Builder(this).setMessage("Disconnect the viewer and delete its key from the bridge?")
+                .setPositiveButton("Revoke"){_,_->request("VIEWOFF")}.setNegativeButton("Cancel",null).show()
+        }
+        forget=advanced.action("Forget network"){
+            AlertDialog.Builder(this).setMessage("Remove Wi-Fi credentials and revoke viewer access on the bridge?")
+                .setPositiveButton("Forget"){_,_->request("FORGET")}.setNegativeButton("Cancel",null).show()
+        }
+        val bt=section("Bluetooth")
+        bt.addView(label(if(online())"Connected  ·  $address" else "Not connected"))
+        if(!online())bt.action("Connect to bridge"){dialog.dismiss();quickWifi(true)}
+        bt.action("Choose bridge"){dialog.dismiss();chooseBluetooth()}
+        if(online())bt.action("Change bridge PIN"){dialog.dismiss();askNewPin()}
+        bt.action(if(link.btEnabled)"Turn Bluetooth off" else "Enable Bluetooth"){dialog.dismiss();toggleBluetooth()}
+        val poll=object:Runnable {
+            override fun run(){
+                if(!dialog.isShowing || isDestroyed || isFinishing)return
+                if(session!=0L && !online()){dialog.dismiss();return}
+                repair.visibility=if(ViewerStore.has(this@MainActivity,address) && connected)View.VISIBLE else View.GONE
+                if(!busy && online() && dialog.window?.decorView?.hasWindowFocus()==true && !link.busy && android.os.SystemClock.elapsedRealtime()>=next)request()
+                ui.postDelayed(this,500)
+            }
+        }
+        dialog.setOnDismissListener {ui.removeCallbacks(poll);key.text.clear()}
+        dialog.show()
+        dialog.window?.setLayout(MATCH,MATCH)
+        sync()
+        ui.post(poll)
+    }
+
     private fun askNewPin() {
         val input = android.widget.EditText(this)
         input.inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
@@ -604,16 +1096,21 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if(requestCode==wifiPermission && grantResults.firstOrNull()==PackageManager.PERMISSION_GRANTED)quickWifi(setupAfterPermission)
         if (requestCode == REQ_BT && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) chooseBluetooth()
     }
 
     // ------------------------------------------------------------------ device events
 
     override fun onConnection(connected: Boolean, text: String) {
-        statusText.text = text
+        statusText.text = if (connected) "● Live" else text
+        statusText.setTextColor(Color.parseColor(if (connected) "#67D8BD" else "#AAB4C0"))
+        statusText.background = statusPanel(connected)
+        statusText.setPadding(dp(3),dp(5),dp(3),dp(5))
         connectButton.visibility = if (connected) View.GONE else View.VISIBLE
         updateBtButton()
         if (connected) {
+            ui.postDelayed({ suggestViewer() },2500)
             chart.clear()
             refAdc = Float.NaN
             resetTip()
@@ -625,7 +1122,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
             controlPage.onDisconnected()
             toolsPage.onDisconnected()
             pidTools.onDisconnected()
-            dashboard.showNoData()
+            setValue.text = "—"
             readout.text = "No data"
             powerBar.progress = 0
             powerText.text = "\u2014"
@@ -652,22 +1149,25 @@ class MainActivity : Activity(), DeviceLink.Listener {
     }
 
     private fun resetTip() {
+        monitorSample = null
         tipOut = false
         lastTemp = Float.NaN
         calm = 0
         chart.notice = null
     }
 
+    private var monitorSample: Triple<Long, Sample, Boolean>? = null
+
     override fun onLive(s: Sample) {
         // duty 512 = heater on all the time
         val power = (s.duty * 100f / 512f).coerceIn(0f, 100f)
         val noTip = tipAbsent(s.temp)
+        monitorSample = Triple(android.os.SystemClock.elapsedRealtime(), s, noTip)
         chart.notice = if (noTip) "No tip" else null
         if (!noTip) {
             toolsPage.onSample(s, power)
             pidTools.onSample(s)
         }
-        if (dashboard.visibility == View.VISIBLE) { if (noTip) dashboard.showNoTip(s) else dashboard.update(s, power) }
         if (paused) return
         if (refAdc.isNaN()) {
             refAdc = s.adc
@@ -685,21 +1185,11 @@ class MainActivity : Activity(), DeviceLink.Listener {
             )
         )
         if (++sampleCount % 5 == 0) {
-            readout.text = if (noTip) String.format(Locale.US, "Set %.0f\u00B0C    No tip", s.set)
-                           else String.format(Locale.US, "Set %.0f\u00B0C    Actual %.0f\u00B0C", s.set, s.temp)
+            setValue.text = String.format(Locale.US,"%.0f °C",s.set)
+            readout.text = if(noTip) "No tip" else String.format(Locale.US,"%.1f °C",s.temp)
             powerBar.progress = Math.round(power)
-            powerText.text = String.format(Locale.US, "%.0f%%", power)
+            powerText.text = String.format(Locale.US, "%.1f%%", power)
         }
-    }
-
-    private fun openDashboard() {
-        dashboard.visibility = View.VISIBLE
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-
-    private fun closeDashboard() {
-        dashboard.visibility = View.GONE
-        if (!updating) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     override fun onInstrumentChange(id: Int) {
@@ -789,6 +1279,40 @@ class MainActivity : Activity(), DeviceLink.Listener {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 5281) {
+            if (resultCode != RESULT_OK) return
+            val uri = data?.data ?: return
+            io.execute {
+                val hash = runCatching {
+                    val bytes = ByteArray(1966081)
+                    var n = 0
+                    requireNotNull(contentResolver.openInputStream(uri)).use { input ->
+                        while (n < bytes.size) {
+                            val count = input.read(bytes, n, bytes.size - n)
+                            if (count <= 0) break
+                            n += count
+                        }
+                    }
+                    require(n in 65536..1966080 && bytes[0].toInt() == -23)
+                    require(String(bytes, 0, n, Charsets.ISO_8859_1).contains("US52C-OTA-"))
+                    val md = java.security.MessageDigest.getInstance("SHA-256")
+                    md.update(bytes, 0, n)
+                    md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                }.getOrNull()
+                runOnUiThread {
+                    if (hash == null) showMessage("ESP32 update", "Select the extracted UniSolder-OTA.bin, not a merged USB image.")
+                    else AlertDialog.Builder(this).setTitle("Authorize ESP32 firmware?")
+                        .setMessage("Check against the trusted build SHA-256. Keep the station idle and powered.\n\n" + hash)
+                        .setPositiveButton("Authorize") { _, _ ->
+                            io.execute {
+                                val reply = runCatching { link.wifiRequest("OTA:" + hash) }.getOrDefault("Connection interrupted")
+                                runOnUiThread { showMessage("ESP32 update", reply) }
+                            }
+                        }.setNegativeButton("Cancel", null).show()
+                }
+            }
+            return
+        }
         if (controlPage.onActivityResult(requestCode, resultCode, data)) return
         if (toolsPage.onActivityResult(requestCode, resultCode, data)) return
         if (requestCode == REQ_HEX && resultCode == RESULT_OK) {

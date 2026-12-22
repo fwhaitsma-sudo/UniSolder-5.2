@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UniSolder · Monitor</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#090b0e;color:#f5f6f7;font:15px system-ui,sans-serif;font-variant-numeric:tabular-nums;color-scheme:dark}
+main{width:min(100%,960px);margin:auto;padding:16px}
+header,.row,footer,summary{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{margin:4px 0 20px}b{font-size:21px;letter-spacing:-.7px}b span,.gold{color:#ffb454}
+#status{margin-left:auto;font-size:13px;border-radius:20px;padding:5px 11px;background:#282c33}
+#status.live{background:#10312c;color:#68e0bc}
+details{position:relative}summary{cursor:pointer;min-height:40px;padding:0 10px;background:#191e24;border-radius:10px;font-size:13px}summary::-webkit-details-marker{display:none}
+aside{position:absolute;z-index:2;right:0;top:46px;background:#222933;padding:18px;border-radius:12px;width:245px;box-shadow:0 12px 30px #0009}
+a{color:#7edcff}p{margin:10px 0;color:#c4cbd3}
+section{min-width:0;background:#13171c;border:1px solid #252a32;border-radius:18px;margin:12px 0;padding:18px}
+small,footer,aside,.key{font-size:13px;color:#aab4c0}strong{font-size:clamp(23px,5vw,36px);display:block;font-weight:550;letter-spacing:-1px}
+#temp{font-size:clamp(54px,14vw,86px);letter-spacing:-3px;line-height:1.16;color:#ffb454;margin:4px 0 18px}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:20px;border-top:1px solid #30353c;padding-top:14px}
+meter{width:100%}#bar{height:5px;background:#323740;border-radius:4px;margin-top:8px;overflow:hidden}#fill{width:0;height:100%;background:#67d8bd}
+h2{font-size:16px;font-weight:550;margin:0}.key{display:flex;gap:18px;margin:10px 0}.blue{color:#82c7ff}
+canvas{display:block;width:100%;height:175px}#power{height:100px;margin-top:12px}
+footer{flex-wrap:wrap;padding:6px 3px}footer span{white-space:nowrap}#info{border-top:1px solid #272e37;margin-top:8px;padding-top:14px}
+@media(min-width:730px){main{padding:30px}.grid{display:grid;grid-template-columns:35% 1fr;gap:16px}.hero{grid-row:span 2;display:flex;flex-direction:column;justify-content:center}.metrics{grid-template-columns:1fr}#temp{font-size:clamp(44px,6.1vw,58px)}section{margin:0}footer{margin-top:14px}}
+@media(max-width:370px){main{padding:10px}section{padding:13px}b{font-size:18px}}
+</style>
+<main><header><b>Uni<span>Solder</span></b><span id="status">Waiting</span></header>
+<div class="grid">
+<section class="hero"><small>Tip temperature</small><strong id="temp">—</strong>
+<div class="metrics"><div><small>Setpoint</small><strong id="set">—</strong></div>
+<div><small>Heater duty</small><strong id="duty">—</strong><div id="bar"><div id="fill"></div></div></div></div></section>
+<section><div class="row"><h2>Temperature</h2><small>60 s · °C</small></div>
+<div class="key"><span class="gold">━ Tip</span><span class="blue">┄ Setpoint</span></div><canvas id="heat" aria-label="Tip and setpoint history"></canvas></section>
+<section><div class="row"><h2>Heater duty</h2><small>60 s · %</small></div><canvas id="power" aria-label="Heater duty history"></canvas></section></div>
+<footer><span id="rate">Connecting…</span></footer><footer><span id="wifi">Wi-Fi —</span><span id="bt">Bluetooth —</span></footer>
+<footer id="info"><span id="fw">ESP32</span><span id="up">Uptime —</span></footer></main>
+<script>
+const el=id=>document.getElementById(id),put=(id,v)=>el(id).textContent=v;
+let points=[],boot=-1,lastSeq=-1,arrivals=[],transport='Connecting',lastDraw=0;
+function plot(id,now){
+ const c=el(id),w=c.clientWidth,h=c.clientHeight,r=devicePixelRatio||1;
+ if(c.width!==Math.round(w*r)||c.height!==Math.round(h*r)){c.width=Math.round(w*r);c.height=Math.round(h*r)}
+ const g=c.getContext('2d');g.setTransform(r,0,0,r,0,0);g.clearRect(0,0,w,h);
+ const heat=id==='heat',vals=points.flatMap(p=>[p.temperature,p.setpoint]);
+ const lo=heat&&vals.length?Math.max(0,Math.floor((Math.min(...vals)-10)/25)*25):0;
+ const hi=heat?(vals.length?Math.max(lo+50,Math.ceil((Math.max(...vals)+10)/25)*25):500):100;
+ const x=t=>34+(w-49)*(1+(t-now)/60000),y=v=>9+(h-32)*(hi-v)/(hi-lo);
+ g.font='10px system-ui';g.fillStyle='#9ca9b9';g.strokeStyle='#303640';g.textAlign='right';
+ for(let i=0;i<=2;i++){let v=lo+i*(hi-lo)/2;g.fillText(v,30,y(v)+4);g.beginPath();g.moveTo(34,y(v));g.lineTo(w-15,y(v));g.stroke()}
+ g.textAlign='center';for(let i=0;i<=60;i+=15)g.fillText(i?'-'+i:'now',x(now-i*1000),h-3);
+ function line(field,color,dash){
+ g.strokeStyle=color;g.lineWidth=2;g.setLineDash(dash);g.beginPath();let last;
+ for(const p of points){let X=x(p.t),Y=y(p[field]);if(!last||p.t-last>1800||p.gap)g.moveTo(X,Y);else g.lineTo(X,Y);last=p.t}
+ g.stroke();g.setLineDash([]);let p=points.at(-1);if(p){g.fillStyle=color;g.beginPath();g.arc(x(p.t),y(p[field]),3,0,7);g.fill()}}
+ if(heat){line('setpoint','#82c7ff',[5,4]);line('temperature','#ffb454',[])}else line('duty','#67d8bd',[])
+}
+let gap=true;
+function render(d){
+ const now=performance.now(),ok=d&&d.valid;
+ put('status',ok?'● Live':d?'No data':'Offline');el('status').className=ok?'live':'';
+ put('temp',ok?d.temperature.toFixed(1)+' °C':'—');put('set',ok?d.setpoint+' °C':'—');
+ put('duty',ok?d.duty.toFixed(1)+'%':'—');el('fill').style.width=(ok?Math.min(100,d.duty):0)+'%';
+ if(d){
+ if(d.uptime<boot){points=[];lastSeq=-1;arrivals=[]}boot=d.uptime;
+ put('wifi','Wi-Fi  '+d.rssi+' dBm');put('bt','Bluetooth  '+(d.bt?'connected':'inactive'));
+ put('fw',d.version);put('up','Uptime  '+Math.floor(boot/3600)+'h '+Math.floor(boot/60)%60+'m '+boot%60+'s');
+ }else{put('wifi','Wi-Fi —');put('bt','Bluetooth —');put('up','Uptime —')}
+ if(ok && (d.seq===undefined || d.seq!==lastSeq)){
+   points.push({...d,t:now,gap});arrivals.push(now);lastSeq=d.seq;gap=false
+ }
+ if(!ok)gap=true;
+ if(!started){plot('heat',now);plot('power',now)}
+}
+let started=false;
+function animate(now){
+ if(now-lastDraw>=32){
+  lastDraw=now;
+  while(points.length && now-points[0].t>60000)points.shift();
+  while(arrivals.length && now-arrivals[0]>=5000)arrivals.shift();
+  plot('heat',now);plot('power',now)
+ }
+ requestAnimationFrame(animate)
+}
+function tick(){
+ started=true;requestAnimationFrame(animate)
+ setInterval(()=>put('rate','TLS · '+(arrivals.length/5).toFixed(1)+' Hz (5 s)'),500)
+}
+tick()
+</script></html>

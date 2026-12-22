@@ -1,4 +1,4 @@
-name: Build ESP32 Bluetooth bridge
+name: Build ESP32 Bluetooth and Wi-Fi bridge
 on:
   workflow_dispatch:
   push:
@@ -24,18 +24,20 @@ jobs:
           arduino-cli core install esp32:esp32@3.0.7
       - name: Compile
         run: |
-          arduino-cli compile --fqbn esp32:esp32:esp32 --export-binaries software/esp32/UniSolderBridge
+          arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir out software/esp32/UniSolderBridge
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          dir=software/esp32/UniSolderBridge/build/esp32.esp32.esp32
+          dir=out
           tag="esp-$(date -u +%Y%m%d-%H%M)-$(echo $GITHUB_SHA | cut -c1-7)"
           cp "$dir/UniSolderBridge.ino.merged.bin" "UniSolder-ESP32-bridge-$tag.bin"
+          cp "$dir/UniSolderBridge.ino.bin" UniSolder-OTA.bin
+          sha256sum "UniSolder-ESP32-bridge-$tag.bin" UniSolder-OTA.bin > SHA256.txt
           # builds of other branches than the default one are marked as pre-release
           pre=""
           if [ "$GITHUB_REF_NAME" != "${{ github.event.repository.default_branch }}" ]; then pre="--prerelease"; fi
-          gh release create "$tag" "UniSolder-ESP32-bridge-$tag.bin" $pre \
+          gh release create "$tag" "UniSolder-ESP32-bridge-$tag.bin" UniSolder-OTA.bin SHA256.txt $pre \
             --title "ESP32 bridge $tag" \
-            --notes "Flash this single .bin at address 0x0 (for example with https://espressif.github.io/esptool-js/ in Chrome, or esptool.py write_flash 0x0 file.bin)." \
+            --notes "ESP32 bridge 1.5a. USB at 0x0: UniSolder-ESP32-bridge-$tag.bin. Authorized OTA only: UniSolder-OTA.bin. See software/esp32/README.md." \
             --target "$GITHUB_SHA"

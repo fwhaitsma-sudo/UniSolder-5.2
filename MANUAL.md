@@ -1,10 +1,10 @@
 # UniSolder app manual (Android and Windows)
 
-Last updated 2026-11-25. This manual covers the Android app and, at the end, the Windows app of this fork.
+Updated 2026-12-22 for Android 1.16 and ESP32 bridge 1.5a. The Windows section describes the separate desktop application.
 
 ## What the app is
 
-The app connects to the UniSolder station over a USB cable or Bluetooth and works as a remote panel and workbench. It has six tabs: Live, Control, PID, Tools, Firmware and More.
+The Android app supports USB, Bluetooth Classic and a private Wi-Fi dashboard. The main tabs are Live, Control, PID, Tools, Firmware and More.
 
 - Works with any firmware: Live, PID, Tools, Firmware.
 - Needs the remote-control firmware (the newest `fw-*` release): the Control tab, station settings, the power-up name and settings backup. Station settings need remote control v3, the name v4. The Control tab shows the version.
@@ -18,40 +18,40 @@ The app connects to the UniSolder station over a USB cable or Bluetooth and work
 
 ## Installing
 
-1. On GitHub, open the fork's Releases page and download the `.apk` of the newest `android-*` release.
+1. Check the version in the [Releases](https://github.com/fwhaitsma-sudo/UniSolder-5.2/releases) notes. Use Android **1.16** with bridge **1.5a** for the features below. Source updates on `stable` can precede downloadable builds.
 2. Open the file on the phone and allow installing from that source when Android asks.
-3. To update, install a newer APK over the old one. All builds are signed with the same key, so settings, saved PID sets and recordings are kept.
+3. Export settings and recordings before switching builds. Version 1.16 uses the package `org.unisolder.android.headerpilot` and can install alongside earlier variants. Close the other app first. An in-place update requires a matching Android signing certificate. A new installation needs its own permissions, Bluetooth selection, viewer pairing and backup destination.
 
-The app asks for no storage access. Files you export or back up are written through Android's file picker, where you choose the location.
+Choose files and backup destinations in the Android file picker. Grant Bluetooth permission when prompted. Wi-Fi monitoring also uses local network access.
 
 ## Connecting
 
 1. Switch the station on and plug it into the phone. Android asks for USB access for the app: allow it.
-2. The line at the top shows the connection status. If it says "Not connected", press **Connect** to try again.
+2. The line at the top shows the connection status. If it says "Not connected", press **Retry** to try again.
 3. When the station's iron is changed (two-iron adapter), the app notices, re-reads the PID values and forgets the values it remembered for the previous iron.
 
 While a firmware update runs, the app keeps the screen on and ignores the back button.
 
 ## Bluetooth
 
-With an ESP32 bridge built into the station, the app can connect over Bluetooth instead of the USB cable. Everything on the Live, Control, PID and Tools tabs works the same. A firmware update does not: it is refused over Bluetooth and needs the USB cable.
+Use the [ESP32 installation guide](software/esp32/README.md) for wiring and the first USB flash. Disconnect the station USB data cable when using Bluetooth or Wi-Fi. PIC32 firmware updates still require USB.
 
 ### Unlocking Bluetooth
 
-Bluetooth needs extra hardware (the ESP32 module in the station), so it is locked in a new installation: the **Bluetooth** button is hidden and the app never tries it. To unlock it, open the **More** tab (the last tab), press **I have the hardware: unlock Bluetooth** and confirm. The same tab has a button that opens the build instructions on GitHub, and **Turn Bluetooth off** locks it again and hides the button.
+Open **Settings → Bluetooth → Enable Bluetooth** if Bluetooth is disabled. The **Settings** button manages communication. The settings inside **Control** configure the station.
 
 ### Pairing and connecting
 
 1. In Android's Bluetooth settings, pair the phone with the device named **UniSolder**. No code is asked at this step.
-2. In the app, press **Bluetooth** (top right) and pick **UniSolder** from the list of paired devices. On Android 12 and newer, allow the Bluetooth permission when asked.
+2. In the app, press **Bluetooth** or **Settings → Choose bridge** and pick **UniSolder** from the list of paired devices. On Android 12 and newer, allow the Bluetooth permission when asked.
 3. Enter the PIN. The default is **0000**.
-4. The app remembers the device and the PIN and connects by itself each time it starts, retrying every 8 seconds while the station is out of reach. The range is several metres, also through a wall.
+4. The app remembers the bridge and retries when it becomes available. Check the active button and the status bar before using controls.
 
-The status line says **Connected**. The button at the top right shows the connection in use: **USB** with the cable plugged in (pressing it does nothing), **Bluetooth** while connected over Bluetooth (pressing it opens the bridge settings, only possible with the cable unplugged). A USB cable always takes priority over Bluetooth. To stop using Bluetooth, press **Bluetooth** and choose **Do not use Bluetooth**.
+The highlighted button shows the current data source. USB takes priority when connected. In Wi-Fi mode Bluetooth can remain connected for authorization.
 
 ### Changing the PIN
 
-While connected over Bluetooth, press **Bluetooth** and choose **Change the bridge PIN…**. A PIN is 4 to 8 digits and is stored in the bridge, not the station. After the change the app disconnects and reconnects with the new PIN. Flashing the full bridge file again resets the PIN to 0000.
+Use **Settings → Change bridge PIN** while connected over Bluetooth. Set a unique **8-digit** PIN for private Wi-Fi. Reconnect using the new PIN. If the viewer stops working after a PIN change, pair it again.
 
 ### If it does not connect
 
@@ -63,15 +63,34 @@ While connected over Bluetooth, press **Bluetooth** and choose **Change the brid
 | Device not in the list | Pair it first in Android's Bluetooth settings. |
 | Nothing happens, status stays at connecting | Check that the station is switched on. The bridge LED is lit while a phone is connected and the PIN was accepted. |
 
+## Private Wi-Fi on Android
+
+1. Connect the phone over Bluetooth and set an eight-digit bridge PIN. Connect the phone to a LAN that can reach the station.
+2. Open **Settings → Change network**. The ESP32 scans for 2.4 GHz networks. Select the SSID or enter it manually, enter the password and tap **Save and connect**. If the station is already connected, skip this step.
+3. Accept the viewer prompt or choose **Pair Wi-Fi viewer**. Pairing replaces any previous viewer. **Viewer key saved** describes the local key. Test it by opening **Wi-Fi** outside Bluetooth range.
+4. Tap **Wi-Fi** to open the encrypted dashboard. Tap **Bluetooth** to return. The active source changes colour. Tap the Wi-Fi status bar for diagnostics. The dashboard runs in the app, not in a browser.
+
+| Status | Behaviour |
+| --- | --- |
+| Live | Fresh data. Temperature changes require a current Bluetooth authorization and confirmation. Check the reported setpoint after each change. |
+| View only | Paired monitoring can continue on the LAN outside Bluetooth range. Controls are locked. After Bluetooth returns, allow several seconds for reauthorization. |
+| Reconnecting / Offline | Treat plotted points as history. Wait for fresh readings. Check the bridge IP, LAN access and signal. If the IP or viewer key changed, reconnect by Bluetooth and use **Settings → Advanced → Replace viewer pairing**. |
+
+**Station Wi-Fi** switches the saved network on or off. The status refreshes automatically. The displayed network name is the last one configured by this installation. Signal strength comes from the last dashboard reading and includes its age. **Advanced** provides diagnostics, viewer revocation and **Forget network**, which also revokes viewer access. Keep the station on a trusted LAN.
+
+### Cloud and local backups
+
+In **Control → Cloud & local backups**, use **Set up auto backup** to choose a destination offered by Android. Select a cloud provider such as Google Drive if it offers the requested access. Otherwise use a local destination and copy the exported file to Drive. Check that the file appears in the destination. **Local history** is device-local. Before restoring, check the selected backup, station and profiles. Viewer credentials must be paired separately.
+
 ## Live tab
 
 - **Readout**: set and actual temperature in °C. The actual temperature has 2 °C resolution.
 - **Heater bar**: heater power in percent; 100% means the heater is on all the time.
-- **Chart**: the last 500 samples. Tap a series name under the chart to show or hide it: Set, Temp, Power, PID input (the temperature the PID loop reacts to, off by default; useful when tuning), Filtered, ADC Δ, Ω (the heater resistance, on its own axis on the right in ohm; readings of 50 Ω and more are ignored), Wave sh. and Flag.
+- **Chart**: select **10 s**, **60 s** (default) or **5 min** under the graph. The app remembers the window separately for local and Wi-Fi views. Switching the window preserves available session history. Tap a series name under the chart to show or hide it: Set, Temp, Power, PID input (the temperature the PID loop reacts to, off by default; useful when tuning), Filtered, ADC Δ, Ω (the heater resistance, on its own axis on the right in ohm; readings of 50 Ω and more are ignored), Wave sh. and Flag.
 - **Tip change**: the station sends no flag when the tip is out, and the sensor then reads nonsense. The app notices a jump of more than 40 °C or a reading outside 1–480 °C, shows "No tip" and leaves a gap in the traces instead of spikes. It continues 8 calm samples after the new tip is in. Nothing is recorded or checked (tip health, overheat alert) while the tip is out.
 - **Pause** freezes the chart and readout (recording and alerts keep running).
 - **Record** starts or stops a recording (see the Tools tab).
-- **Dashboard** opens a full-screen bench view: large actual temperature (green when the set temperature is reached), set temperature and a heater power bar. The screen stays on; tap it or press back to close.
+- **View only** hides Record unless a recording is already running. The old Dashboard and Large buttons have been removed.
 
 ## Control tab (needs the remote-control firmware)
 
@@ -157,6 +176,8 @@ Below the sliders:
 
 ## Firmware tab
 
+For **ESP32** updates use **Authorize ESP32 update** and follow the [bridge OTA instructions](software/esp32/README.md#updating-over-wi-fi). The steps below apply only to the **PIC32** station.
+
 1. **Choose HEX file** and pick the file built for the bootloader. The app checks the format and checksums and shows the size.
 2. **Update firmware** and confirm. The station jumps to its bootloader and reconnects; Android may ask for USB access again: allow it.
 3. The app erases the flash, programs every record, then asks the bootloader to start the new firmware. Keep the cable connected and the app open until it says the update is finished.
@@ -182,7 +203,7 @@ If an update fails after the erase, the firmware is not marked valid and the sta
 The Windows app (the `win-*` release, one exe, no installation) has the same pages as the Android app: Live, Control, PID, Tools, Firmware and More. Station settings and Ramp mode open from the Control page and close with Back.
 
 - **Connection:** USB first; Bluetooth is only used when no cable is connected. On the More page, choose the COM port of the paired UniSolder bridge (Bluetooth ports are listed first) and enter the PIN. If the status says the first query was not answered, the app asks again every 2 seconds over Bluetooth. A firmware update needs the USB cable.
-- **Live page:** same chart as the Android app (traces, Ω axis, tip change). Samples are drawn at a steady pace, so the trace scrolls smoothly on any screen refresh rate, also over Bluetooth.
+- **Live page:** desktop chart (traces, Ω axis, tip change). Samples are drawn at a steady pace, so the trace scrolls smoothly on any screen refresh rate, also over Bluetooth.
 - **Settings backup:** the same file format as the Android app, so a backup from one can be restored with the other (station settings, saved PID values, ramp mode values and profiles).
 - **Log:** messages are written to `%LOCALAPPDATA%\UniSolder\UniSolder.log`; double-click the connection text in the status bar to open it.
 
