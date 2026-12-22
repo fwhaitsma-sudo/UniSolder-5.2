@@ -112,6 +112,7 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         if(SystemClock.elapsedRealtime()-now>=1200){ offline("Waiting for fresh data…"); return }
         a.markRoute(wifiRoute,true)
         last=now
+        if(tools?.wifiOwner===this && diag!=null && extra!=null) tools.recorder.add(extra,duty)
         if(d.has("rssi"))a.rememberSignal(station,d.optInt("rssi"))
 
         val mode=if(paused)"Paused" else "View only"
@@ -233,13 +234,13 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             if(last!=0L)status.text=if(paused)"Paused" else "Waiting…"
         }
         buttons.part(pause)
-        if(tools?.recorder?.recording==true) {
-            val stop=action("Stop rec"){}
-            stop.setOnClickListener {
-                if(tools.recorder.recording) tools.toggleRecording()
-                stop.visibility=View.GONE
+        tools?.let { page ->
+            val rec=action(if(page.recorder.recording)"Stop rec" else "Record"){}
+            rec.setOnClickListener {
+                page.toggleRecording()
+                rec.text=if(page.recorder.recording)"Stop rec" else "Record"
             }
-            buttons.part(stop)
+            buttons.part(rec)
         }
         val picker=styleAction(chart.windowPicker())
         buttons.part(picker)
@@ -254,11 +255,13 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         activeDialog=dialog
+        tools?.wifiOwner=this
         dialog.setOnDismissListener {
             closed=true
             wake.release()
             status.removeCallbacks(watchdog)
             activeDialog=null
+            if(tools?.wifiOwner===this)tools.wifiOwner=null
             val old=activeSocket
             Thread { runCatching { old?.close() } }.start()
         }

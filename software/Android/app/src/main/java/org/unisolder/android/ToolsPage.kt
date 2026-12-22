@@ -41,7 +41,58 @@ class ToolsPage(
     private val sessionsBox: LinearLayout
     private val tipText: TextView
     private val overheatCheck: CheckBox
-    private var exportFile: File? = null
+    private val storage=act.getSharedPreferences("session_storage",0)
+    private val destinationButton=Button(act)
+    internal var wifiOwner: PrivateMonitor?=null
+    private fun destinationLabel(){
+        destinationButton.text=when(storage.getString("mode","local")){
+            "tree" -> "Sessions · selected folder"
+            "ask" -> "Sessions · choose file on stop"
+            else -> "Sessions · local only"
+        }
+    }
+    private fun chooseStorage(){
+        AlertDialog.Builder(act).setTitle("Save sessions")
+            .setItems(arrayOf("Local only","Choose file on stop (Google Drive)","Automatic folder (supported providers)")){_,i->
+                if(i==2){
+                    runCatching { act.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(3 or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),8214) }
+                        .onFailure { notice("Folder picker unavailable. Choose file on stop instead.") }
+                } else {
+                    storage.edit().putString("mode",if(i==1)"ask" else "local").apply()
+                    destinationLabel()
+                }
+            }.show()
+    }
+    private fun notice(msg:String){Toast.makeText(act.applicationContext,msg,Toast.LENGTH_LONG).show()}
+    private fun saveCopy(f:File, fileUri:android.net.Uri?=null){
+        val context=act.applicationContext
+        val resolver=context.contentResolver
+        val folder=storage.getString("folder",null)
+        Thread {
+            val result=runCatching {
+                val uri=fileUri ?: run {
+                    val tree=android.net.Uri.parse(requireNotNull(folder))
+                    val parent=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,android.provider.DocumentsContract.getTreeDocumentId(tree))
+                    requireNotNull(android.provider.DocumentsContract.createDocument(resolver,parent,"text/csv",f.name))
+                }
+                val bytes=f.length()
+                check(bytes>0)
+                requireNotNull(resolver.openOutputStream(uri,"wt")).use { out ->
+                    f.inputStream().use { check(it.copyTo(out)==bytes) }
+                }
+                fun digest(stream:java.io.InputStream):ByteArray {
+                    val hash=java.security.MessageDigest.getInstance("SHA-256")
+                    stream.use { val buf=ByteArray(8192)
+                        while(true){val n=it.read(buf);if(n<0)break;hash.update(buf,0,n)}
+                    }
+                    return hash.digest()
+                }
+                check(digest(f.inputStream()).contentEquals(digest(requireNotNull(resolver.openInputStream(uri)))))
+            }
+            act.runOnUiThread { notice(if(result.isSuccess)"CSV verified at selected location" else "CSV copy unverified. Retry via Tools → Sessions → Export.") }
+        }.start()
+    }
 
     // tip health
     private var resSum = 0.0
@@ -75,6 +126,10 @@ class ToolsPage(
         recordButton.setOnClickListener { toggleRecording() }
         col.addView(recordButton, LinearLayout.LayoutParams(MATCH_P, WRAP_P))
 
+        destinationLabel()
+        destinationButton.setOnClickListener{chooseStorage()}
+        col.addView(destinationButton, LinearLayout.LayoutParams(MATCH_P, WRAP_P))
+        col.addView(TextView(act).apply{text="A local CSV is kept. For Drive, choose a file on stop. For station settings use Control → Cloud & local backups."})
         col.addView(title("Sessions"))
         sessionsBox = LinearLayout(act)
         sessionsBox.orientation = LinearLayout.VERTICAL
@@ -125,8 +180,16 @@ class ToolsPage(
 
     fun toggleRecording() {
         if (recorder.recording) {
-            recorder.stop()
+            val done=recorder.stop()
             refreshSessions()
+            val f=recorder.file
+            if (!done) notice("Recording incomplete. Check local storage.")
+            else if(recorder.rows==0) notice("No samples recorded")
+            else if(f!=null) when(storage.getString("mode","local")){
+                "ask" -> exportSession(f)
+                "tree" -> saveCopy(f)
+                else -> Unit
+            }
         } else {
             if (!recorder.start()) {
                 Toast.makeText(act, "Cannot start recording", Toast.LENGTH_SHORT).show()
@@ -197,12 +260,12 @@ class ToolsPage(
     }
 
     private fun exportSession(f: File) {
-        exportFile = f
+        storage.edit().putString("pending",f.name).apply()
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
         intent.addCategory(Intent.CATEGORY_OPENABLE)
         intent.type = "text/csv"
         intent.putExtra(Intent.EXTRA_TITLE, f.name)
-        act.startActivityForResult(intent, REQ_EXPORT)
+        runCatching { act.startActivityForResult(intent, REQ_EXPORT) }.onFailure { notice("File picker unavailable. Local CSV kept.") }
     }
 
     private fun confirmDelete(f: File) {
@@ -218,23 +281,30 @@ class ToolsPage(
 
     /** Returns true when the result belonged to this page. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != REQ_EXPORT) return false
-        if (resultCode != Activity.RESULT_OK) return true
-        val uri = data?.data ?: return true
-        val f = exportFile ?: return true
-        try {
-            act.contentResolver.openOutputStream(uri, "w")?.use { out -> f.inputStream().use { it.copyTo(out) } }
-            Toast.makeText(act, "Exported", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(act, "Could not export: " + e.message, Toast.LENGTH_LONG).show()
+        if(requestCode==8214){
+            val tree=data?.data
+            if(resultCode==Activity.RESULT_OK && tree!=null){
+                runCatching {
+                    act.contentResolver.takePersistableUriPermission(tree,3)
+                    storage.edit().putString("folder",tree.toString()).putString("mode","tree").apply()
+                    destinationLabel()
+                }.onFailure { notice("Folder unavailable. Use Choose file on stop.") }
+            }
+            return true
         }
+        if(requestCode!=REQ_EXPORT)return false
+        val name=storage.getString("pending",null) ?: return true
+        storage.edit().remove("pending").apply()
+        val uri=data?.data
+        if(resultCode==Activity.RESULT_OK && uri!=null) saveCopy(File(File(act.filesDir,"sessions"),name),uri)
+        else notice("Local CSV kept")
         return true
     }
 
     // ------------------------------------------------------------------ live data
 
     fun onSample(s: Sample, power: Float) {
-        recorder.add(s, power)
+        if(wifiOwner==null) recorder.add(s, power)
         if (recorder.recording && ++sampleCount % 25 == 0) {
             recordText.text = "Recording " + recorder.elapsedSeconds + " s, " + recorder.rows + " rows"
         }

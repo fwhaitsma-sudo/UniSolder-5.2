@@ -26,7 +26,7 @@ class Recorder(private val dir: File) {
 
     fun start(): Boolean {
         dir.mkdirs()
-        val f = File(dir, "session-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".csv")
+        val f = File(dir, "session-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".csv")
         return try {
             val w = BufferedWriter(FileWriter(f))
             w.write("time_s,set_C,actual_C,power_pct,heater_on,reached,resistance_ohm,filtered_C,adc_C\n")
@@ -64,13 +64,16 @@ class Recorder(private val dir: File) {
         }
     }
 
-    fun stop() {
+    fun stop(): Boolean {
+        var ok=true
         try {
             writer?.close()
         } catch (e: IOException) {
+            ok=false
         }
         writer = null
         AppLog.info("Recording stopped, " + rows + " rows")
+        return ok
     }
 
     companion object {
