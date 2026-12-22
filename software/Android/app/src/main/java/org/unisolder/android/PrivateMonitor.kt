@@ -195,7 +195,14 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         val content=column()
         content.addView(metrics,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)})
         val plot=column()
-        plot.addView(chart.windowPicker(),-1,dp(48))
+        plot.addView(row().apply {
+            part(label("Temperature  ·  0–500 °C",14,muted))
+            addView(chart.windowPicker().apply {
+                minWidth=0
+                minimumWidth=0
+                setPadding(dp(10),0,dp(10),0)
+            },LinearLayout.LayoutParams(-2,dp(36)))
+        })
         chart.background=pill(Color.rgb(19,23,28))
         chart.setPadding(0,0,0,0)
         val heights=a.resources.displayMetrics
