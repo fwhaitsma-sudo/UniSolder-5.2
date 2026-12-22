@@ -346,7 +346,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
         metrics.addView(powerRow)
 
         chart = ChartView(this)
-        page.addView(chart.windowPicker(), LinearLayout.LayoutParams(MATCH,dp(48)))
         chart.background = panel()
         page.addView(chart, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin=dp(8) })
 
@@ -386,6 +385,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
         dashButton.text = "Dashboard"
         dashButton.setOnClickListener { openDashboard() }
         buttons.addView(dashButton, LinearLayout.LayoutParams(0, WRAP, 1.3f))
+        buttons.addView(chart.windowPicker(), LinearLayout.LayoutParams(0, WRAP, 0.94f))
         page.addView(buttons)
         return page
     }
