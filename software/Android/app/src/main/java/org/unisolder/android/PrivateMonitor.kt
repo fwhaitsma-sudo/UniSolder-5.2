@@ -47,9 +47,10 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
     private val muted = Color.rgb(171,181,194)
     private val bg = Color.rgb(9,11,14)
     private fun dp(n:Int) = (n*a.resources.displayMetrics.density).toInt()
-    private fun pill(c:Int) = GradientDrawable().apply {
-        setColor(c)
-        cornerRadius=dp(16).toFloat()
+    private fun dashboardPanel() = GradientDrawable().apply {
+        setColor(Color.parseColor("#13171C"))
+        cornerRadius=dp(17).toFloat()
+        setStroke(dp(1),Color.parseColor("#252A32"))
     }
     private fun label(t:String, size:Int, colour:Int) = TextView(a).apply {
         text=t
@@ -209,7 +210,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         info.setPadding(0,dp(6),0,dp(6))
         box.addView(info)
         val metrics=column().apply {
-            background=pill(Color.rgb(19,23,28))
+            background=dashboardPanel()
             setPadding(dp(14),dp(12),dp(14),dp(10))
             gravity=Gravity.CENTER_VERTICAL
         }
@@ -236,7 +237,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                 setPadding(dp(10),0,dp(10),0)
             },LinearLayout.LayoutParams(-2,dp(36)))
         })
-        chart.background=pill(Color.rgb(19,23,28))
+        chart.background=dashboardPanel()
         chart.setPadding(0,0,0,0)
         val heights=a.resources.displayMetrics
         plot.addView(chart,-1,maxOf(dp(245),heights.heightPixels-dp(568)))
