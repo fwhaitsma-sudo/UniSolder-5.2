@@ -98,7 +98,7 @@ static void drainStation() {
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
 // A paired, PIN-unlocked phone authorizes one exact file for 3 minutes.
-static const char bridgeVersion[] = "US52C-OTA-1.5b";
+static const char bridgeVersion[] = "US52C-OTA-1.5c";
 static uint8_t expectedHash[32];
 static bool armed=false, writing=false, installed=false;
 static uint32_t armedAt=0, rebootAt=0;
@@ -358,6 +358,7 @@ static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config, mbedtls_s
     }
   }
   streamingId.store(0);
+  if(!ok) ready=false;
   if(!ready){mbedtls_ssl_free(&ssl);mbedtls_ssl_init(&ssl);}
   return ok;
 }
@@ -389,14 +390,24 @@ static void privateWorker(void*) {
         static mbedtls_ssl_context ssl;
         mbedtls_ssl_init(&ssl);
         bool ready=false;
+        unsigned failures=0;
         while(sessionId.load()==g.id) {
           int peer=accept(server,nullptr,nullptr);
-          if(peer<0){delay(25);continue;}
-          if(fcntl(peer,F_SETFL,O_NONBLOCK)!=0){reportStage('N',errno);::close(peer);continue;}
+          if(peer<0){
+            const int err=errno;
+            if(err==EAGAIN || err==EWOULDBLOCK || err==EINTR){delay(25);continue;}
+            // A broken listener cannot recover by polling the same descriptor.
+            reportStage('N',err);
+            break;
+          }
+          if(fcntl(peer,F_SETFL,O_NONBLOCK)!=0){reportStage('N',errno);::close(peer);break;}
           setsockopt(peer,IPPROTO_TCP,TCP_NODELAY,&yes,sizeof(yes));
-          servePeer(peer,g.id,&cfg,ssl,ready);
+          tlsIO.store(0);
+          bool connected=servePeer(peer,g.id,&cfg,ssl,ready);
           ::close(peer);
-
+          // Drop queued stale connections and rebuild the config after repeated failures.
+          if(connected) failures=0;
+          else if(++failures>=2) break;
           delay(25);
         }
         mbedtls_ssl_free(&ssl);
@@ -404,7 +415,8 @@ static void privateWorker(void*) {
       ::close(server);
     }
     mbedtls_ssl_config_free(&cfg);
-    uint32_t old=g.id; sessionId.compare_exchange_strong(old,0);
+    uint32_t old=g.id;
+    if(sessionId.compare_exchange_strong(old,0)) delay(400);
   }
 }
 static void sendGrant(uint8_t *f) {
@@ -433,7 +445,7 @@ static void sendGrant(uint8_t *f) {
   mbedtls_platform_zeroize(g.key,sizeof(g.key));
 }
 static void privateTick() {
-  if(armed || installed || !wifiActive() || WiFi.status()!=WL_CONNECTED) {
+  if(armed || installed || !wifiActive() || WiFi.status()!=WL_CONNECTED || uint32_t(WiFi.localIP())==0) {
     if(sessionId.load())revokeSession();
     return;
   }
@@ -476,12 +488,22 @@ static void wifiSetup() {
 
   if(!grants || !samples || xTaskCreate(privateWorker,"private",10240,nullptr,1,nullptr)!=pdPASS) grants=nullptr;
 }
+static void applyNetwork();
 static void wifiLoop() {
   if(!wifiActive()) return;
-  if(WiFi.status()!=WL_CONNECTED) {
-    if(millis()-retryAt>=30000){retryAt=millis(); WiFi.reconnect();}
+  static bool wasOnline=false;
+  static unsigned retries=0;
+  if(WiFi.status()!=WL_CONNECTED || uint32_t(WiFi.localIP())==0) {
     cancelUpload();
-  }
+    if(wasOnline){wasOnline=false;retryAt=millis();retries=0;}
+    if(millis()-retryAt >= (retries ? 20000UL : 8000UL)){
+      retryAt=millis();
+      if(++retries>=3 && !scanning && !installed){
+        retries=0;
+        applyNetwork();
+      } else if(!scanning) WiFi.reconnect();
+    }
+  } else {wasOnline=true;retries=0;}
   if(armed && authorized()) {
     if(!webStarted){web.begin();webStarted=true;}
     web.handleClient();
@@ -552,9 +574,9 @@ static void sendNetworkStatus() {
   static bool showMemory=false;
   if((report>>16)!='M') showMemory=false;
   if(!detail && (report>>16)=='M' && (showMemory=!showMemory))
-    snprintf((char*)f+9,23,"1.5b B%02X R%02X F%04X",(unsigned)bootTag,(unsigned)esp_reset_reason(),(unsigned)setupMemory.load());
-  else if(detail==1) snprintf((char*)f+9,23,"1.5b B%02X R04 D%06X",(unsigned)bootTag,(unsigned)crashStep);
-  else if(detail==2) snprintf((char*)f+9,23,"1.5b B%02X R04 P%08X",(unsigned)bootTag,(unsigned)crashPC);
+    snprintf((char*)f+9,23,"1.5c B%02X R%02X F%04X",(unsigned)bootTag,(unsigned)esp_reset_reason(),(unsigned)setupMemory.load());
+  else if(detail==1) snprintf((char*)f+9,23,"1.5c B%02X R04 D%06X",(unsigned)bootTag,(unsigned)crashStep);
+  else if(detail==2) snprintf((char*)f+9,23,"1.5c B%02X R04 P%08X",(unsigned)bootTag,(unsigned)crashPC);
   else snprintf((char*)f+9,23,"%.4s B%02X R%02X %c%04X I%X",bridgeVersion+10,
     (unsigned)bootTag,(unsigned)esp_reset_reason(),(int)(report>>16),
     (unsigned)(report&65535),(unsigned)(tlsIO.load()&3));
