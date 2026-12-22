@@ -113,10 +113,10 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
         val showOhm = ohm.visible && count >= 2
         val oldest = (head - count + capacity) % capacity
         if (showOhm) updateOhmAxis(oldest)
-        val left = 36f * density
-        val right = width - (if (ohm.visible) 36f else 6f) * density
-        val top = 6f * density
-        val bottom = height - (if (timed) 24f else 6f) * density
+        val left = maxOf(44f * density, textPaint.measureText("500") + 18f * density)
+        val right = width - (if (ohm.visible) 44f else if (timed) 24f else 12f) * density
+        val top = 16f * density
+        val bottom = height - (if (timed) 32f else 16f) * density
         val w = right - left
         val h = bottom - top
         if (w <= 0f || h <= 0f) return
@@ -131,7 +131,7 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
         for (v in 0..500 step 100) {
             val y = bottom - v / 500f * h
             canvas.drawLine(left, y, right, y, gridPaint)
-            canvas.drawText(v.toString(), 2f * density, y + 4f * density, textPaint)
+            canvas.drawText(v.toString(), 12f * density, y + 4f * density, textPaint)
         }
 
         if (showOhm && axInit && axHi > axLo) {
