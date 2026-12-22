@@ -164,17 +164,41 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         fun column()=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL }
         fun row()=LinearLayout(a).apply { isBaselineAligned=false; gravity=Gravity.CENTER_VERTICAL }
         fun LinearLayout.part(v:View,w:Float=1f) { addView(v,LinearLayout.LayoutParams(0,-2,w).apply { if(childCount>0) marginStart=dp(8) }) }
-        fun action(t:String,run:()->Unit)=label(t,14,Color.WHITE).apply {
+        fun styleAction(button:Button) = button.apply {
+            isAllCaps=false
             gravity=Gravity.CENTER
-            minHeight=dp(46)
-            background=pill(Color.rgb(28,34,41))
+            minWidth=0
+            minimumWidth=0
+            minHeight=dp(44)
+            minimumHeight=dp(44)
+            maxLines=1
+            setPadding(dp(5),dp(4),dp(5),dp(4))
+            setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        fun action(t:String,run:()->Unit)=styleAction(Button(a)).apply {
+            text=t
             setOnClickListener { run() }
         }
         val head=row()
-        head.part(label("UniSolder",21,amber).apply { setTypeface(typeface,1) },1.4f)
+        head.addView(label("UniSolder",21,amber).apply { setTypeface(typeface,1) })
+        status.apply {
+            gravity=Gravity.CENTER
+            minHeight=dp(48)
+            setOnClickListener {
+                info.visibility=if(info.visibility==View.VISIBLE)View.GONE else View.VISIBLE
+            }
+        }
         head.part(status)
-        head.addView(action("Info"){info.visibility=if(info.visibility==View.VISIBLE)View.GONE else View.VISIBLE},dp(54),dp(44))
-        head.addView(action("×"){dialog.dismiss()}.apply { textSize=23f; contentDescription="Close" },dp(46),dp(44))
+        head.addView(label("×",28,Color.WHITE).apply {
+            gravity=Gravity.CENTER
+            includeFontPadding=false
+            contentDescription="Close dashboard"
+            isFocusable=true
+            val ripple=android.util.TypedValue()
+            if(a.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,ripple,true))
+                setBackgroundResource(ripple.resourceId)
+            setOnClickListener { dialog.dismiss() }
+        },dp(48),dp(48))
         box.addView(head)
         state.setTextColor(amber)
         state.textSize=14f
@@ -260,7 +284,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         val scroll=ScrollView(a).apply{addView(content)}
         box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         change.text="Set °C"
-        change.background=pill(Color.rgb(36,43,51))
+        styleAction(change)
         change.setTextColor(amber)
         change.isAllCaps=false
         change.isEnabled=false
