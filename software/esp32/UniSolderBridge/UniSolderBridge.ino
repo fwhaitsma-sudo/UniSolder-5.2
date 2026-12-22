@@ -24,8 +24,6 @@
 #include <mbedtls/sha256.h>
 #include <WebServer.h>
 
-
-
 static const char *BT_NAME = "UniSolder";
 static const char *DEFAULT_PIN = "0000";   // used until the PIN is changed from the app; flashing the full file again resets it
 static const int MAX_TRIES = 5;                 // wrong PINs in a row before the link is locked
@@ -100,7 +98,7 @@ static void drainStation() {
   for (int i = 0; i < 256 && Serial2.available(); ++i) observe((uint8_t)Serial2.read());
 }
 // A paired, PIN-unlocked phone authorizes one exact file for 3 minutes.
-static const char bridgeVersion[] = "US52C-OTA-1.5a";
+static const char bridgeVersion[] = "US52C-OTA-1.5b";
 static uint8_t expectedHash[32];
 static bool armed=false, writing=false, installed=false;
 static uint32_t armedAt=0, rebootAt=0;
@@ -222,27 +220,25 @@ static void formatStatus(char *json, bool control) {
       control?"true":"false",(int)WiFi.RSSI(),data);
 }
 
-// Port 8443: one fresh SPP grant or the explicitly paired read-only key.
+// Port 8443 accepts only the paired viewer key and zero heartbeats.
 // The TLS worker owns its socket; the loop alone can touch the PIC UART.
 struct Grant { uint32_t id; uint8_t key[32]; };
-struct Request { uint32_t id, at; uint16_t degrees; };
-static QueueHandle_t grants=nullptr, commands=nullptr, samples=nullptr;
+
+static QueueHandle_t grants=nullptr, samples=nullptr;
 static std::atomic<uint32_t> sessionId(0);
-static uint32_t issued=0, issuedAt=0, confirmAt=0;
-static int confirmed=0;
+static uint32_t issued=0;
+
 static bool privateReply=false, pairReply=false, revokeReply=false;
 static uint8_t viewKey[32]={};
 static bool pairedView=false;
-static std::atomic<uint32_t> controlId(0), streamingId(0);
-static bool canControl(uint32_t id) {
-  return id && id==sessionId.load() && id==controlId.load() && unlocked && SerialBT.hasClient();
-}
-static void dropControl() {
-  controlId.store(0); confirmed=0; privateReply=false; pairReply=false;
+static std::atomic<uint32_t> streamingId(0);
+
+static void clearPendingGrant() {
+  privateReply=false; pairReply=false;
 }
 static void revokeSession() {
   sessionId.store(0);
-  dropControl();
+  clearPendingGrant();
 }
 static bool forgetViewer() {
   revokeSession();
@@ -312,44 +308,41 @@ static bool pendingIO(int rc) {
   return rc==MBEDTLS_ERR_SSL_WANT_READ || rc==MBEDTLS_ERR_SSL_WANT_WRITE;
 }
 static std::atomic<uint32_t> setupMemory(0);
-static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
+static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config, mbedtls_ssl_context &ssl, bool &ready) {
   // Single TLS worker owns these objects. Keep context storage outside its call stack.
-  static mbedtls_ssl_context ssl;
-  mbedtls_ssl_init(&ssl);
+
   bool ok=false;
   // Two hex bytes: free heap and largest block in KiB before TLS setup.
   const unsigned largest=ESP.getMaxAllocHeap()/1024;
   setupMemory.store(((ESP.getFreeHeap()/1024 & 255)<<8) | (largest & 255));
   reportStage('P',largest);
-  int setupResult=mbedtls_ssl_setup(&ssl,config);
+  int setupResult=ready ? mbedtls_ssl_session_reset(&ssl) : mbedtls_ssl_setup(&ssl,config);
+  ready=setupResult==0;
   if (setupResult) reportStage('M',setupResult);
   else {
     recordStep(1);
     reportStage('H',ESP.getMaxAllocHeap()/1024);
     mbedtls_ssl_set_bio(&ssl,&fd,tlsTx,tlsRx,nullptr);
     uint32_t start=millis();
-    while(sessionId.load()==id && millis()-start<18000) {
+    while(sessionId.load()==id && millis()-start<6500) {
       int rc=mbedtls_ssl_handshake(&ssl);
       if(!rc){recordStep(4);ok=true;streamingId.store(id);reportStage('S');break;}
       if(!pendingIO(rc)) {reportStage('E',rc);break;}
       delay(5);
     }
-    if(!ok && millis()-start>=18000) reportStage('T',18);
+    if(!ok && millis()-start>=6500) reportStage('T',7);
     else if(!ok && (tlsReport.load()>>16)=='H') reportStage('X');
     char msg[320]; uint8_t input[2]; size_t got=0;
     uint32_t lastInput=millis();
-    while(ok && sessionId.load()==id && millis()-lastInput<8000) {
+    while(ok && sessionId.load()==id && millis()-lastInput<5000) {
       int rc=mbedtls_ssl_read(&ssl,input+got,2-got);
       if(rc>0) {
         got+=rc;
         if(got==2) {
           got=0; lastInput=millis();
           uint16_t t=(uint16_t(input[0])<<8)|input[1];
-          if(t) {
-            if(id!=controlId.load() || t<100 || t>400) break;
-            Request req={id,lastInput,t};
-            xQueueOverwrite(commands,&req);
-          }
+          if(t) break; // Read-only. Reject every nonzero command.
+
         }
       } else if(!pendingIO(rc)) break;
       if(xQueueReceive(samples,msg,pdMS_TO_TICKS(10))==pdTRUE) {
@@ -365,7 +358,7 @@ static bool servePeer(int fd, uint32_t id, mbedtls_ssl_config *config) {
     }
   }
   streamingId.store(0);
-  mbedtls_ssl_free(&ssl);
+  if(!ready){mbedtls_ssl_free(&ssl);mbedtls_ssl_init(&ssl);}
   return ok;
 }
 static void privateWorker(void*) {
@@ -393,17 +386,20 @@ static void privateWorker(void*) {
       int yes=1;setsockopt(server,SOL_SOCKET,SO_REUSEADDR,&yes,sizeof(yes));
       if(!bind(server,(sockaddr*)&addr,sizeof(addr)) && !listen(server,1) && fcntl(server,F_SETFL,O_NONBLOCK)==0) {
         reportStage('L');
-        uint32_t start=millis();
-        while(sessionId.load()==g.id && (controlId.load()!=g.id || millis()-start<35000)) {
+        static mbedtls_ssl_context ssl;
+        mbedtls_ssl_init(&ssl);
+        bool ready=false;
+        while(sessionId.load()==g.id) {
           int peer=accept(server,nullptr,nullptr);
           if(peer<0){delay(25);continue;}
           if(fcntl(peer,F_SETFL,O_NONBLOCK)!=0){reportStage('N',errno);::close(peer);continue;}
           setsockopt(peer,IPPROTO_TCP,TCP_NODELAY,&yes,sizeof(yes));
-          bool done=servePeer(peer,g.id,&cfg);
+          servePeer(peer,g.id,&cfg,ssl,ready);
           ::close(peer);
-          if(done)break;
-          delay(250);
+
+          delay(25);
         }
+        mbedtls_ssl_free(&ssl);
       } else reportStage('N',errno);
       ::close(server);
     }
@@ -412,26 +408,26 @@ static void privateWorker(void*) {
   }
 }
 static void sendGrant(uint8_t *f) {
-  bool pair=pairReply;
+  if(!pairReply){ f[4]=4;return; }
   revokeSession();
   tlsIO.store(0); retainedIO=0;
   if(!unlocked || !SerialBT.hasClient() || !grants || pin.length()!=8 || armed || WiFi.status()!=WL_CONNECTED) {
     reportStage('D',!grants?1:pin.length()!=8?2:armed?3:4);
     f[4]=4;return;
   }
-  xQueueReset(samples);xQueueReset(commands);
+  xQueueReset(samples);
   Grant g={};g.id=++issued;
   esp_fill_random(g.key,32);
-  if(pair) {
+  {
     if(prefs.putBytes("viewer",g.key,32)!=32) {
       f[4]=4;mbedtls_platform_zeroize(g.key,32);return;
     }
     memcpy(viewKey,g.key,32);pairedView=true;
     f[31]=0x56;
-  } else controlId.store(g.id);
+  }
   memcpy(f+33,g.key,32);
   reportStage('A');
-  issuedAt=millis();
+
   sessionId.store(g.id);
   xQueueOverwrite(grants,&g);
   mbedtls_platform_zeroize(g.key,sizeof(g.key));
@@ -449,17 +445,14 @@ static void privateTick() {
     lastTry=millis();
     Grant g={}; g.id=++issued;
     memcpy(g.key,viewKey,32);
-    xQueueReset(samples);xQueueReset(commands);
-    dropControl();
+    xQueueReset(samples);
+    clearPendingGrant();
     sessionId.store(g.id);
     xQueueOverwrite(grants,&g);
     mbedtls_platform_zeroize(g.key,32);
     return;
   }
-  if(controlId.load()==id && (!canControl(id) || millis()-issuedAt>=1800000)) {
-    if(!pairedView || streamingId.load()!=id){ revokeSession();return; }
-    dropControl();
-  }
+
   if(streamingId.load()!=id)return;
   // The PIC stops live frames after 3 seconds. Command zero only maintains the UART link.
   if(!frameLeft && !inCtrl && !SerialBT.available() && millis()-keepAt>=1000 && millis()-lastByte>100) {
@@ -468,18 +461,11 @@ static void privateTick() {
   }
   static uint32_t sent=0,seq=0;
   if(millis()-sent>=90 && (seq!=sampleSeq || millis()-sent>=1000)){
-    char json[320]={};formatStatus(json,canControl(id));
+    char json[320]={};formatStatus(json,false);
     xQueueOverwrite(samples,json);
     sent=millis();seq=sampleSeq;
   }
-  Request req;
-  if(!frameLeft && !inCtrl && !SerialBT.available() && xQueueReceive(commands,&req,0)==pdTRUE) {
-    if(!canControl(req.id) || millis()-req.at>500 || req.degrees!=confirmed ||
-       millis()-confirmAt>4000 || !haveSample || millis()-sampleAt>500 || setTemp<=0 || tipTemp<1 || tipTemp>480) return;
-    confirmed=0;
-    uint8_t f[66]={0x7e,0x11,(uint8_t)req.degrees,(uint8_t)(req.degrees>>8)};
-    f[65]=crc8(f+1); Serial2.write(f,66);
-  }
+
 }
 
 static void wifiSetup() {
@@ -487,8 +473,8 @@ static void wifiSetup() {
   otaRoutes();
   grants=xQueueCreate(1,sizeof(Grant));
   samples=xQueueCreate(1,320);
-  commands=xQueueCreate(1,sizeof(Request));
-  if(!grants || !samples || !commands || xTaskCreate(privateWorker,"private",10240,nullptr,1,nullptr)!=pdPASS) grants=nullptr;
+
+  if(!grants || !samples || xTaskCreate(privateWorker,"private",10240,nullptr,1,nullptr)!=pdPASS) grants=nullptr;
 }
 static void wifiLoop() {
   if(!wifiActive()) return;
@@ -566,9 +552,9 @@ static void sendNetworkStatus() {
   static bool showMemory=false;
   if((report>>16)!='M') showMemory=false;
   if(!detail && (report>>16)=='M' && (showMemory=!showMemory))
-    snprintf((char*)f+9,23,"1.5a B%02X R%02X F%04X",(unsigned)bootTag,(unsigned)esp_reset_reason(),(unsigned)setupMemory.load());
-  else if(detail==1) snprintf((char*)f+9,23,"1.5a B%02X R04 D%06X",(unsigned)bootTag,(unsigned)crashStep);
-  else if(detail==2) snprintf((char*)f+9,23,"1.5a B%02X R04 P%08X",(unsigned)bootTag,(unsigned)crashPC);
+    snprintf((char*)f+9,23,"1.5b B%02X R%02X F%04X",(unsigned)bootTag,(unsigned)esp_reset_reason(),(unsigned)setupMemory.load());
+  else if(detail==1) snprintf((char*)f+9,23,"1.5b B%02X R04 D%06X",(unsigned)bootTag,(unsigned)crashStep);
+  else if(detail==2) snprintf((char*)f+9,23,"1.5b B%02X R04 P%08X",(unsigned)bootTag,(unsigned)crashPC);
   else snprintf((char*)f+9,23,"%.4s B%02X R%02X %c%04X I%X",bridgeVersion+10,
     (unsigned)bootTag,(unsigned)esp_reset_reason(),(int)(report>>16),
     (unsigned)(report&65535),(unsigned)(tlsIO.load()&3));
@@ -609,14 +595,7 @@ static void handleControl() {
   ctrl[ctrlLen] = 0;
   ctrlLen = 0;
   if(!strcmp(ctrl,"VIEWPAIR")) {pairReply=privateReply=replyPending=true;configError=false;return;}
-  if(!strcmp(ctrl,"PRIVATE")) {
-    pairReply=false;
-    privateReply=replyPending=true;configError=false;return;
-  }
-  if(!strcmp(ctrl,"ENDPRIVATE")) {revokeSession();return;}
-  if(!strncmp(ctrl,"CONFIRM:",8) && canControl(sessionId.load())) {
-    confirmed=atoi(ctrl+8);confirmAt=millis();return;
-  }
+
   if (!strncmp(ctrl,"WIFI:",5)) {
     if(strcmp(ctrl+5,"STATUS"))revokeSession();
     if (!strcmp(ctrl+5,"VIEWOFF")) {
@@ -679,8 +658,8 @@ void loop() {
   bool client = SerialBT.hasClient();
   if (client != hadClient) {                             // a phone connected or left: lock again, drop old bytes
     cancelUpload();
-    if(controlId.load() && (!pairedView || streamingId.load()!=controlId.load()))revokeSession();
-    dropControl();
+
+    clearPendingGrant();
     revokeReply=false;
     hadClient = client;
     replyPending = false;
