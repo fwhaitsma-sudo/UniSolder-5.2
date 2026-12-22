@@ -153,8 +153,8 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
             setPadding(dp(14),dp(8),dp(14),dp(12))
         }
         fun column()=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL }
-        fun row()=LinearLayout(a).apply { gravity=Gravity.CENTER_VERTICAL }
-        fun LinearLayout.part(v:View,w:Float=1f) { addView(v,LinearLayout.LayoutParams(0,-2,w)) }
+        fun row()=LinearLayout(a).apply { isBaselineAligned=false; gravity=Gravity.CENTER_VERTICAL }
+        fun LinearLayout.part(v:View,w:Float=1f) { addView(v,LinearLayout.LayoutParams(0,-2,w).apply { if(childCount>0) marginStart=dp(8) }) }
         fun action(t:String,run:()->Unit)=label(t,14,Color.WHITE).apply {
             gravity=Gravity.CENTER
             minHeight=dp(46)
@@ -204,7 +204,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
             val line=row()
             for(s in group) {
                 val chip=label("● "+s.name,14,s.color)
-                fun sync(){ chip.alpha=if(s.visible)1f else 0.46f; chip.isSelected=s.visible }
+                fun sync(){ chip.alpha=if(s.visible)1f else 0.66f; chip.isSelected=s.visible }
                 sync()
                 chip.minHeight=dp(42)
                 chip.gravity=Gravity.CENTER
@@ -214,7 +214,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
             plot.addView(line)
         }
         content.addView(plot)
-        val buttons=row()
+        val buttons=row().apply { setPadding(0,dp(4),0,dp(4)) }
         lateinit var pause:TextView
         pause=action("Pause"){
             paused=!paused
@@ -266,7 +266,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                         }.setNegativeButton("Cancel",null).show()
                 }.setNegativeButton("Cancel",null).show()
         }
-        val nav=row()
+        val nav=row().apply { setPadding(0,dp(4),0,dp(4)) }
         nav.part(change,1.3f)
         val page=controls
         val panel=page?.view
