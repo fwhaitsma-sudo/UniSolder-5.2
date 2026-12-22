@@ -13,7 +13,30 @@ import android.view.View
  * so that its trace stays in the quiet band between a quarter and half of the height, away from the other traces.
  */
 class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
-    private val capacity = if (timed) 900 else CAPACITY
+    private val capacity = 32768
+    private val windows = intArrayOf(10,30,60,120,300)
+    private val prefs = ctx.getSharedPreferences("trace_windows", Context.MODE_PRIVATE)
+    private val key = if (timed) "wifi_seconds" else "local_seconds"
+    private var seconds = prefs.getInt(key,60).takeIf { it in windows } ?: 60
+
+    fun windowPicker() = android.widget.Button(context).apply {
+        isAllCaps = false
+        textSize = 14f
+        setTextColor(Color.rgb(130,199,255))
+        fun refresh() { text = "Time window   ·   $seconds s   ▾" }
+        refresh()
+        setOnClickListener {
+            android.app.AlertDialog.Builder(context)
+                .setTitle("Time window")
+                .setSingleChoiceItems(windows.map { "$it s" }.toTypedArray(), windows.indexOf(seconds)) { dialog, index ->
+                    seconds = windows[index]
+                    prefs.edit().putInt(key,seconds).apply()
+                    refresh()
+                    this@ChartView.invalidate()
+                    dialog.dismiss()
+                }.setNegativeButton("Cancel",null).show()
+        }
+    }
     private val stamps = LongArray(capacity)
     inner class Series(val name: String, val color: Int, var visible: Boolean, val rightAxis: Boolean = false) {
         val data = FloatArray(capacity)
@@ -64,12 +87,12 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
     }
 
     /** Adds one sample: values in the order of [series]. */
-    fun add(values: FloatArray, at: Long = 0L) {
+    fun add(values: FloatArray, at: Long = android.os.SystemClock.elapsedRealtime()) {
         stamps[head] = at
         for (i in series.indices) series[i].data[head] = values[i]
         head = (head + 1) % capacity
         if (count < capacity) count++
-        if (timed) while (count > 0 && at - stamps[(head - count + capacity) % capacity] > 60000L) count--
+        while (count > 0 && at - stamps[(head - count + capacity) % capacity] > windows.last() * 1000L) count--
         invalidate()
     }
 
@@ -84,7 +107,7 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
      * 90th percentile of the last [FIT_SAMPLES] samples, so a few wild readings (open heater, contact bounce, tip change) do not
      * stretch the axis; samples far outside the band are left out of the trace (see [onDraw]).
      */
-    private fun updateOhmAxis(oldest: Int) {
+    private fun updateOhmAxis(oldest: Int, count: Int) {
         val d = ohm.data
         val from = maxOf(0, count - FIT_SAMPLES)
         val v = FloatArray(count - from)
@@ -110,24 +133,34 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val showOhm = ohm.visible && count >= 2
-        val oldest = (head - count + capacity) % capacity
-        if (showOhm) updateOhmAxis(oldest)
+        val end = stamps[(head + capacity - 1) % capacity]
+        val spanMs = seconds * 1000L
+        val first = (head - count + capacity) % capacity
+        var low = 0
+        var high = count
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (stamps[(first + mid) % capacity] < end - spanMs) low = mid + 1 else high = mid
+        }
+        val visibleCount = count - low
+        val oldest = (first + low) % capacity
+        val showOhm = ohm.visible && visibleCount >= 2
+        if (showOhm) updateOhmAxis(oldest,visibleCount)
         val left = maxOf(44f * density, textPaint.measureText("500") + 18f * density)
-        val right = width - (if (ohm.visible) 44f else if (timed) 24f else 12f) * density
+        val right = width - (if (ohm.visible) 44f else 24f) * density
         val top = 16f * density
-        val bottom = height - (if (timed) 32f else 16f) * density
+        val bottom = height - 32f * density
         val w = right - left
         val h = bottom - top
         if (w <= 0f || h <= 0f) return
 
-        val end = stamps[(head + capacity - 1) % capacity]
-        if (timed) {
-            textPaint.textAlign = Paint.Align.CENTER
-            for (i in 0..4) canvas.drawText(if (i == 4) "now" else ((i-4)*15).toString(),
-                left + w*i/4f, bottom + 18f*density, textPaint)
-            textPaint.textAlign = Paint.Align.LEFT
+        textPaint.textAlign = Paint.Align.CENTER
+        val divisions = if(seconds % 4 == 0) 4 else 5
+        for (i in 0..divisions) {
+            val label = if(i==divisions) "0 s" else ((i-divisions)*seconds/divisions).toString()
+            canvas.drawText(label,left + w*i/divisions,bottom + 18f*density,textPaint)
         }
+        textPaint.textAlign = Paint.Align.LEFT
         for (v in 0..500 step 100) {
             val y = bottom - v / 500f * h
             canvas.drawLine(left, y, right, y, gridPaint)
@@ -153,16 +186,15 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
         canvas.save()
         canvas.clipRect(left, top, right, bottom)
         for (s in series) {
-            if (!s.visible || count < 2) continue
+            if (!s.visible || visibleCount < 2) continue
             path.reset()
             var pen = false
-            for (i in 0 until count) {
+            for (i in 0 until visibleCount) {
                 val raw = s.data[(oldest + i) % capacity]
                 if (raw.isNaN()) { pen = false; continue }      // no valid reading (tip removed): gap in the trace
                 val index = (oldest + i) % capacity
-                if (timed && i > 0 && stamps[index] - stamps[(index+capacity-1)%capacity] > 500L) pen = false
-                val x = if (timed) right - (end-stamps[index])/60000f*w
-                    else left + (capacity - count + i) / (capacity - 1f) * w
+                if (i > 0 && stamps[index] - stamps[(index+capacity-1)%capacity] > 500L) pen = false
+                val x = right - (end-stamps[index]).toFloat()/spanMs*w
                 val y: Float
                 if (s.rightAxis) {
                     // no reading (heater off) leaves a gap in the trace
