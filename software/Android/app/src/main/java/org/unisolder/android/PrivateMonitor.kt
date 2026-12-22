@@ -247,6 +247,12 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         val scroll=ScrollView(a).apply{isFillViewport=true; addView(content)}
         box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         wifiRoute.setOnClickListener { scroll.smoothScrollTo(0,0) }
+        dialog.setContentView(box)
+        dialog.window?.apply {
+            statusBarColor=bg
+            navigationBarColor=bg
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         activeDialog=dialog
         dialog.setOnDismissListener {
             closed=true
