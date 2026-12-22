@@ -8,12 +8,12 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "org.unisolder.android.pcbtrace"
+        applicationId = "org.unisolder.android.c210tip"
         minSdk = 26
         targetSdk = 34
         // the CI passes its run number so every build can be installed over the previous one
         versionCode = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
-        versionName = "1.20"
+        versionName = "1.21"
     }
 
     packaging {

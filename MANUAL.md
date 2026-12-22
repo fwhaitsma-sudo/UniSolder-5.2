@@ -2,7 +2,7 @@
 
 ![UniSolder](docs/unisolder.svg)
 
-Updated 2026-12-22 for Android 1.20 and ESP32 bridge 1.5a. The Windows section describes the separate desktop application.
+Updated 2026-12-22 for Android 1.21 and ESP32 bridge 1.5a. The Windows section describes the separate desktop application.
 
 ## What the app is
 
@@ -20,9 +20,9 @@ The Android app supports USB, Bluetooth Classic and a private Wi-Fi dashboard. T
 
 ## Installing
 
-1. Check the version in the [Releases](https://github.com/fwhaitsma-sudo/UniSolder-5.2/releases) notes. Use Android **1.20** with bridge **1.5a** for the features below. Source updates on `stable` can precede downloadable builds.
+1. Check the version in the [Releases](https://github.com/fwhaitsma-sudo/UniSolder-5.2/releases) notes. Use Android **1.21** with bridge **1.5a** for the features below. Source updates on `stable` can precede downloadable builds.
 2. Open the file on the phone and allow installing from that source when Android asks.
-3. Export settings and recordings before switching builds. Version 1.20 uses the package `org.unisolder.android.pcbtrace` and can install alongside earlier variants. Close the other app first. An in-place update requires a matching Android signing certificate. A new installation needs its own permissions, Bluetooth selection, viewer pairing and backup destination.
+3. Export settings and recordings before switching builds. Version 1.21 uses the package `org.unisolder.android.c210tip` and can install alongside earlier variants. Close the other app first. An in-place update requires a matching Android signing certificate. A new installation needs its own permissions, Bluetooth selection, viewer pairing and backup destination.
 
 Choose files and backup destinations in the Android file picker. Grant Bluetooth permission when prompted. Wi-Fi monitoring also uses local network access.
 
