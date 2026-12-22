@@ -66,7 +66,6 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
     private val info=label("",13,muted)
     private val bar=ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal)
     private var paused=false
-    private var large=false
     private var refAdc=Float.NaN
     private var refWs=Float.NaN
     private var previous=0L
@@ -279,21 +278,7 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             recordingButton=record
             buttons.part(record)
         }
-        lateinit var focus:TextView
         val picker=styleAction(chart.windowPicker())
-        focus=action("Large"){
-            large=!large
-            plot.visibility=if(large)View.GONE else View.VISIBLE
-            focus.text=if(large)"Chart" else "Large"
-            picker.visibility=plot.visibility
-            readouts.orientation=if(large)LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            for(col in listOf(tipCol,setCol)) {
-                col.layoutParams=if(large)LinearLayout.LayoutParams(-1,-2) else LinearLayout.LayoutParams(0,-2,1f)
-            }
-            actual.setAutoSizeTextTypeUniformWithConfiguration(14,if(large)104 else 33,1,android.util.TypedValue.COMPLEX_UNIT_SP)
-            actual.layoutParams=actual.layoutParams.apply{height=dp(if(large)170 else 46)}
-        }
-        buttons.part(focus)
         buttons.part(picker)
         content.addView(buttons)
         val scroll=ScrollView(a).apply{isFillViewport=true; addView(content)}
