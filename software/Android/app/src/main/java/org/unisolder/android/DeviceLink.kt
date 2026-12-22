@@ -775,7 +775,8 @@ class DeviceLink(private val ctx: Context) {
     fun rampSlotRead(slot: Int): RampSlot? {
         val r = send(byteArrayOf(CMD_RAMP_SLOT_READ, slot.toByte()), 1000) ?: return null
         if (r.u(0) != slot) return null
-        if (r.u(1) != 0) return RampSlot(slot, "", 0, IntArray(RAMP_STEPS * 3))
+        if (r.u(1) == 1) return RampSlot(slot, "", 0, IntArray(RAMP_STEPS * 3))
+        if (r.u(1) != 0 || r.u(12) !in 1..RAMP_STEPS) return null
         val nb = StringBuilder()
         for (i in 0 until RAMP_NAME_LEN) { val c = r.u(2 + i); if (c == 0) break; nb.append(c.toChar()) }
         return RampSlot(slot, nb.toString(), r.u(12), IntArray(RAMP_STEPS * 3) { r.u16(13 + it * 2) })
