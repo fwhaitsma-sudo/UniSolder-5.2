@@ -16,7 +16,7 @@
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="UniSolder 1.12"
+        android:label="UniSolder 1.13"
         android:theme="@style/AppTheme">
 
         <activity
