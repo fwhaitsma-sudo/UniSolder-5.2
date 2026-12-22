@@ -1,0 +1,5 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+<item android:drawable="@android:color/black"/>
+<item android:gravity="center" android:bottom="70dp" android:width="116dp" android:height="116dp" android:drawable="@mipmap/ic_launcher"/>
+<item android:gravity="center" android:top="120dp" android:drawable="@drawable/uni_wordmark"/>
+</layer-list>

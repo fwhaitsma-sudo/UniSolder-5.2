@@ -240,12 +240,12 @@ class BtLink {
         }
     }
 
-    fun privateGrant(viewPair:Boolean=false): ByteArray {
+    fun pairViewer(): ByteArray {
         check(connected && !otaActive())
         wifiReplies.clear()
-        check(writeText(if(viewPair)"#VIEWPAIR\n" else "#PRIVATE\n"))
+        check(writeText("#VIEWPAIR\n"))
         val p = wifiReplies.poll(4,TimeUnit.SECONDS) ?: error("No bridge reply")
-        check(p[3].toInt()==3 && (p[30].toInt()==0x56)==viewPair && (32..63).any { p[it].toInt()!=0 })
+        check(p[3].toInt()==3 && p[30].toInt()==0x56 && (32..63).any { p[it].toInt()!=0 })
         return p
     }
 

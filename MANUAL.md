@@ -1,6 +1,8 @@
 # UniSolder app manual (Android and Windows)
 
-Updated 2026-12-22 for Android 1.16 and ESP32 bridge 1.5a. The Windows section describes the separate desktop application.
+![UniSolder](docs/unisolder.svg)
+
+Updated 2026-12-22 for Android 1.20 and ESP32 bridge 1.5a. The Windows section describes the separate desktop application.
 
 ## What the app is
 
@@ -18,9 +20,9 @@ The Android app supports USB, Bluetooth Classic and a private Wi-Fi dashboard. T
 
 ## Installing
 
-1. Check the version in the [Releases](https://github.com/fwhaitsma-sudo/UniSolder-5.2/releases) notes. Use Android **1.16** with bridge **1.5a** for the features below. Source updates on `stable` can precede downloadable builds.
+1. Check the version in the [Releases](https://github.com/fwhaitsma-sudo/UniSolder-5.2/releases) notes. Use Android **1.20** with bridge **1.5a** for the features below. Source updates on `stable` can precede downloadable builds.
 2. Open the file on the phone and allow installing from that source when Android asks.
-3. Export settings and recordings before switching builds. Version 1.16 uses the package `org.unisolder.android.headerpilot` and can install alongside earlier variants. Close the other app first. An in-place update requires a matching Android signing certificate. A new installation needs its own permissions, Bluetooth selection, viewer pairing and backup destination.
+3. Export settings and recordings before switching builds. Version 1.20 uses the package `org.unisolder.android.pcbtrace` and can install alongside earlier variants. Close the other app first. An in-place update requires a matching Android signing certificate. A new installation needs its own permissions, Bluetooth selection, viewer pairing and backup destination.
 
 Choose files and backup destinations in the Android file picker. Grant Bluetooth permission when prompted. Wi-Fi monitoring also uses local network access.
 
@@ -47,7 +49,7 @@ Open **Settings → Bluetooth → Enable Bluetooth** if Bluetooth is disabled. T
 3. Enter the PIN. The default is **0000**.
 4. The app remembers the bridge and retries when it becomes available. Check the active button and the status bar before using controls.
 
-The highlighted button shows the current data source. USB takes priority when connected. In Wi-Fi mode Bluetooth can remain connected for authorization.
+The highlighted button shows the current data source. USB takes priority when connected. Wi-Fi is for monitoring and recording only. Switch to Bluetooth or USB to change the temperature.
 
 ### Changing the PIN
 
@@ -72,8 +74,7 @@ Use **Settings → Change bridge PIN** while connected over Bluetooth. Set a uni
 
 | Status | Behaviour |
 | --- | --- |
-| Live | Fresh data. Temperature changes require a current Bluetooth authorization and confirmation. Check the reported setpoint after each change. |
-| View only | Paired monitoring can continue on the LAN outside Bluetooth range. Controls are locked. After Bluetooth returns, allow several seconds for reauthorization. |
+| View only | Paired monitoring can continue on the LAN outside Bluetooth range. Controls are locked. |
 | Reconnecting / Offline | Treat plotted points as history. Wait for fresh readings. Check the bridge IP, LAN access and signal. If the IP or viewer key changed, reconnect by Bluetooth and use **Settings → Advanced → Replace viewer pairing**. |
 
 **Station Wi-Fi** switches the saved network on or off. The status refreshes automatically. The displayed network name is the last one configured by this installation. Signal strength comes from the last dashboard reading and includes its age. **Advanced** provides diagnostics, viewer revocation and **Forget network**, which also revokes viewer access. Keep the station on a trusted LAN.
@@ -90,7 +91,7 @@ In **Control → Cloud & local backups**, use **Set up auto backup** to choose a
 - **Tip change**: the station sends no flag when the tip is out, and the sensor then reads nonsense. The app notices a jump of more than 40 °C or a reading outside 1–480 °C, shows "No tip" and leaves a gap in the traces instead of spikes. It continues 8 calm samples after the new tip is in. Nothing is recorded or checked (tip health, overheat alert) while the tip is out.
 - **Pause** freezes the chart and readout (recording and alerts keep running).
 - **Record** starts or stops a recording (see the Tools tab).
-- **View only** hides Record unless a recording is already running. The old Dashboard and Large buttons have been removed.
+- **View only** supports Record with bridge diagnostic samples. Pause freezes the display while recording continues.
 
 ## Control tab (needs the remote-control firmware)
 
@@ -150,6 +151,7 @@ The values, active profile and stored profiles are part of the settings backup f
 ## Tools tab
 
 - **Recording**: records set temperature, actual temperature, heater power, heater resistance, filtered temperature and ADC five times a second to a CSV file. Start it here or with Record on the Live tab.
+- **Session storage** under Tools defaults to local only. Choose **Choose file on stop** to pick a destination such as Google Drive for each CSV, or **Automatic folder** for providers that support folder access. Use **Stop rec** to finish. A local copy remains available. Verification checks the provider’s copy. Remote sync may still be pending.
 - **Sessions**: each recording with its duration, maximum temperature, average power and heat-up time. **Export** saves a copy through the file picker; **Delete** removes it.
 - **Tip health**: shows the heater resistance now, its average and range. Press the baseline button with a good tip heated up; later readings are compared with it per iron ID (more than 10% higher: keep an eye on it; more than 25%: worn tip or poor contact).
 - **Alerts:** a notification, vibration and message when the tip stays more than 25 °C above the target for 10 s without cooling. The check stays quiet while the tip cools after the target is lowered. Android asks for notification permission when you switch an alert on. Alerts work only while the app is running and connected, and cannot switch the heater off.

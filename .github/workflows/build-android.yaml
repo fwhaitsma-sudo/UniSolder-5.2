@@ -2,7 +2,7 @@ name: Build Android app
 on:
   workflow_dispatch:
   push:
-    branches: [android-app, remote-control]   # test branch: every push builds the APK
+    branches: [android-app, remote-control, stable]   # test branch: every push builds the APK
     paths:
       - 'software/Android/**'
       - '.github/workflows/build-android.yaml'
@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event_name == 'workflow_dispatch' || github.ref_name != 'stable' || startsWith(github.event.head_commit.message, 'Release Android ')
     name: Build UniSolder Android app
     runs-on: ubuntu-latest
     steps:
@@ -52,6 +53,14 @@ jobs:
           cp "$apk" "UniSolder-android-$tag.apk"
           pre=""
           if [ "$GITHUB_REF_NAME" != "${{ github.event.repository.default_branch }}" ]; then pre="--prerelease"; fi
+          if [ "$GITHUB_REF_NAME" = "stable" ] && [ "${{ github.event_name }}" = "push" ]; then
+            version=$(awk -F'"' '/versionName = "/ {print $2; exit}' software/Android/app/build.gradle.kts)
+            test -n "$version"
+            cp "$apk" "UniSolder-$version.apk"
+            gh release create "android-v$version" "UniSolder-$version.apk" --latest=false --target "$GITHUB_SHA" \
+              --title "UniSolder Android $version" --notes "Android app only. Debug-signed APK. Export your data before switching apps. Pair your Wi-Fi viewer again and select backup destinations in the new installation. See MANUAL.md on stable."
+            exit 0
+          fi
           gh release create "$tag" "UniSolder-android-$tag.apk" $pre \
             --title "Android app $tag" \
             --notes "Android app built from commit $GITHUB_SHA on ${GITHUB_REF_NAME}. Install the .apk on a phone with USB host (OTG) support; allow installing from unknown sources." \

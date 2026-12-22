@@ -1,7 +1,6 @@
 package org.unisolder.android
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.os.SystemClock
 import android.widget.*
 import android.graphics.Color
@@ -11,36 +10,20 @@ import android.view.Gravity
 import java.util.Locale
 import java.net.Socket
 import java.net.InetSocketAddress
-import java.util.concurrent.atomic.AtomicInteger
 import org.bouncycastle.tls.*
 import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto
 
 internal class PrivateMonitor(private val a: MainActivity, private val link: DeviceLink,
     private val tools: ToolsPage? = null,
-    private val controls: ControlPage? = null,
-    private val viewer: Boolean = false,
+    @Volatile private var currentIp:String?=null,
     private val sample: () -> Triple<Long, Sample, Boolean>? = { null }) {
     private val station=link.btAddress
     @Volatile private var activeSocket:Socket?=null
-    @Volatile private var readOnly=true
-    @Volatile private var generation=0L
     @Volatile private var epoch=0L
-    private fun bluetooth()=link.sessionFor(station)
-    private var showAccess: (Boolean)->Unit = {}
-    private fun mayControl() = !closed && !readOnly && generation!=0L && bluetooth()==generation
-    private fun lockControls() {
-        readOnly=true
-        target.set(0)
-        change.isEnabled=false
-        showAccess(false)
-    }
-    private val target = AtomicInteger()
     @Volatile private var closed = false
-    @Volatile private var requestedAt = 0L
     private val state = TextView(a)
     private val chart = ChartView(a, true)
     private val wifiRoute=Button(a)
-    private val change = Button(a)
     private var last = 0L
 
     private val amber = Color.rgb(255,180,84)
@@ -62,7 +45,7 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
     private val actual=label("—",48,amber)
     private val setText=label("—",24,Color.parseColor("#82C7FF"))
     private val power=label("—",18,mint)
-    private val status=label(if(viewer)"View only" else "Connecting…",14,mint)
+    private val status=label("Connecting…",14,mint)
     private val info=label("",13,muted)
     private val bar=ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal)
     private var paused=false
@@ -80,7 +63,6 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
     private fun offline(reason:String) {
         last=0L
         a.markRoute(wifiRoute,false)
-        lockControls()
         status.background=a.statusPanel(false)
         status.text=if(reason.startsWith("Reconnecting"))"Reconnecting…" else "Offline"
         status.setTextColor(amber)
@@ -98,16 +80,13 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             val stalled=activeSocket
             val deadline=expiresAt
             if(stalled!=null && deadline!=0L && SystemClock.elapsedRealtime()>=deadline && !stalled.isClosed) {
-                lockControls()
                 Thread { runCatching { stalled.close() } }.start()
             }
-            if(!readOnly && !mayControl())lockControls()
             if(last!=0L && SystemClock.elapsedRealtime()-last>=1200) offline("Waiting for fresh data…")
             status.postDelayed(this,250)
         }
     }
     private fun render(d:org.json.JSONObject, now:Long, note:String) {
-        if(!d.optBoolean("bt") || !mayControl())lockControls()
         if(!d.optBoolean("valid")) { offline("Waiting for station data…"); return }
         val id=d.optLong("seq",-1)
         if(id>=0 && id==seq)return
@@ -133,10 +112,10 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         if(SystemClock.elapsedRealtime()-now>=1200){ offline("Waiting for fresh data…"); return }
         a.markRoute(wifiRoute,true)
         last=now
+        if(tools?.wifiOwner===this && diag!=null && extra!=null) tools.recorder.add(extra,duty)
         if(d.has("rssi"))a.rememberSignal(station,d.optInt("rssi"))
 
-        change.isEnabled=!absent && !paused && set>0 && mayControl()
-        val mode=if(paused)"Paused" else if(readOnly)"View only" else "● Live"
+        val mode=if(paused)"Paused" else "View only"
         if(status.text.toString()!=mode){status.background=a.statusPanel(true);status.text=mode}
         status.setTextColor(if(paused)amber else mint)
         info.text=String.format(Locale.US,"TLS  ·  %d dBm  ·  %.1f Hz (5 s)\nInterval %d ms  ·  Max %d ms  ·  Gaps >500 ms: %d\n%s",
@@ -252,117 +231,37 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         pause=action("Pause"){
             paused=!paused
             pause.text=if(paused)"Resume" else "Pause"
-            change.isEnabled=false
             if(last!=0L)status.text=if(paused)"Paused" else "Waiting…"
         }
         buttons.part(pause)
-        var recordingButton:TextView?=null
         tools?.let { page ->
-            fun title()=if(page.recorder.recording)"Stop rec" else "Record"
-            lateinit var record:TextView
-            record=action(title()){page.toggleRecording(); record.text=title()}
-            recordingButton=record
-            buttons.part(record)
+            val rec=action(if(page.recorder.recording)"Stop rec" else "Record"){}
+            rec.setOnClickListener {
+                page.toggleRecording()
+                rec.text=if(page.recorder.recording)"Stop rec" else "Record"
+            }
+            buttons.part(rec)
         }
         val picker=styleAction(chart.windowPicker())
         buttons.part(picker)
         content.addView(buttons)
         val scroll=ScrollView(a).apply{isFillViewport=true; addView(content)}
         box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        change.text="Set °C"
-        styleAction(change)
-        change.setTextColor(amber)
-        change.isAllCaps=false
-        change.isEnabled=false
-        change.setOnClickListener {
-            val opened=epoch
-            val t = EditText(a).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER; hint="100–400 °C" }
-            AlertDialog.Builder(a).setTitle("New setpoint").setView(t)
-                .setPositiveButton("Review") { _,_ ->
-                    val n = t.text.toString().toIntOrNull() ?: return@setPositiveButton
-                    if(n !in 100..400 || opened!=epoch || !mayControl()) return@setPositiveButton
-                    AlertDialog.Builder(a).setTitle("Set $n °C?")
-                        .setMessage("Confirm only at the station with the iron active and no profile running.")
-                        .setPositiveButton("Set") { _,_ ->
-                            if(opened==epoch && last!=0L && SystemClock.elapsedRealtime()-last < 1200 && mayControl()) {
-                                requestedAt=SystemClock.elapsedRealtime()
-                                target.set(n)
-                                message("Requesting $n °C…")
-                            }
-                        }.setNegativeButton("Cancel",null).show()
-                }.setNegativeButton("Cancel",null).show()
-        }
-        val nav=row().apply { setPadding(0,dp(4),0,dp(4)) }
-        nav.part(change,1.3f)
-        val page=controls
-        val panel=page?.view
-        val parent=panel?.parent as? android.view.ViewGroup
-        val previousIndex=if(panel!=null)parent?.indexOfChild(panel)?:-1 else -1
-        val original=panel?.layoutParams
-        val visible=panel?.visibility==View.VISIBLE
-        var inControl=false
-        val toggle=action("Control · BT"){}
-        fun leave() {
-            if(!inControl || page==null || panel==null || parent==null)return
-            page.closeSettings()
-            page.setActive(visible)
-            box.removeView(panel)
-            panel.visibility=if(visible)View.VISIBLE else View.GONE
-            parent.addView(panel,previousIndex,original)
-            scroll.visibility=View.VISIBLE
-            change.visibility=View.VISIBLE
-            toggle.text="Control · BT"
-            inControl=false
-        }
-        if(page!=null && panel!=null && parent!=null) {
-            toggle.setOnClickListener {
-                if(inControl) leave()
-                else if(mayControl()){
-                    parent.removeView(panel)
-                    scroll.visibility=View.GONE
-                    info.visibility=View.GONE
-                    change.visibility=View.GONE
-                    box.addView(panel,box.indexOfChild(nav),LinearLayout.LayoutParams(-1,0,1f))
-                    panel.visibility=View.VISIBLE
-                    inControl=true
-                    toggle.text="Back to live"
-                    page.setActive(true)
-                }
-            }
-            nav.part(toggle)
-        }
-        val lockLabel=label("View only  ·  Waiting for Bluetooth",13,muted)
-        lockLabel.gravity=Gravity.CENTER
-        lockLabel.minHeight=dp(42)
-        box.addView(nav)
-        box.addView(lockLabel)
-        wifiRoute.setOnClickListener { leave(); scroll.smoothScrollTo(0,0) }
-        showAccess={enabled->
-            if(!enabled)leave()
-            recordingButton?.visibility=if(enabled || tools?.recorder?.recording==true)View.VISIBLE else View.GONE
-            nav.visibility=if(enabled)View.VISIBLE else View.GONE
-            lockLabel.text=if(last==0L)"Controls locked" else "View only  ·  Waiting for Bluetooth"
-            lockLabel.visibility=if(enabled)View.GONE else View.VISIBLE
-        }
-        showAccess(false)
+        wifiRoute.setOnClickListener { scroll.smoothScrollTo(0,0) }
         dialog.setContentView(box)
         dialog.window?.apply {
             statusBarColor=bg
             navigationBarColor=bg
             addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        dialog.setOnKeyListener { _,code,event ->
-            if(code==android.view.KeyEvent.KEYCODE_BACK && inControl){
-                if(event.action==android.view.KeyEvent.ACTION_UP && page?.closeSettings()!=true)leave()
-                true
-            } else false
-        }
+        activeDialog=dialog
+        tools?.wifiOwner=this
         dialog.setOnDismissListener {
             closed=true
             wake.release()
             status.removeCallbacks(watchdog)
-            leave()
-            target.set(0)
+            activeDialog=null
+            if(tools?.wifiOwner===this)tools.wifiOwner=null
             val old=activeSocket
             Thread { runCatching { old?.close() } }.start()
         }
@@ -372,7 +271,19 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         Thread { monitor() }.start()
     }
 
-    // One worker owns all TLS sessions. Only the graph and its history survive a change.
+    private var activeDialog:android.app.Dialog?=null
+    fun dismiss() { activeDialog?.dismiss() }
+    @Volatile private var backgrounded=false
+    fun foreground(value:Boolean) {
+        if(closed)return
+        backgrounded=!value
+        if(!value) {
+            val old=activeSocket
+            offline("Waiting for fresh data…")
+            Thread { runCatching { old?.close() } }.start()
+        }
+        wake.release()
+    }
     @Volatile private var wifi:android.net.Network?=null
     @Volatile private var detailText=""
     private val wake=java.util.concurrent.Semaphore(0)
@@ -411,21 +322,18 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         }
     }
     private fun stream() {
+        var nextLookup=0L
         var failures=0
         var waiting=false
-        var preferViewer=viewer
         var firstFailure=""
-        var retryControlAt=0L
         var backoff=1000L
         while(!closed) {
+            if(backgrounded){retryWait(1000);continue}
             val route=wifi
-            val current=bluetooth()
             val paired=ViewerStore.has(a,station)
-            val watching=paired && (preferViewer || current==0L || SystemClock.elapsedRealtime()<retryControlAt)
-            if(route==null || (!watching && current==0L)) {
+            if(route==null || !paired) {
                 if(!waiting) a.runOnUiThread {
                     if(!closed) {
-                        lockControls()
                         offline(if(route==null)"Waiting for Wi-Fi…" else "Connect Bluetooth to pair the Wi-Fi viewer.")
                     }
                 }
@@ -435,41 +343,30 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             }
             waiting=false
             wake.drainPermits()
-            val session=if(watching)0L else current
             val round=++epoch
-            generation=session
-            readOnly=true
-            target.set(0)
             val socket=Socket()
             activeSocket=socket
             var secret:ByteArray?=null
             var phase="Connecting…"
-            var switchToControl=false
-            var hadControl=false
             var received=false
             var lastSeq=-1L
             a.runOnUiThread {
-                if(!closed && epoch==round) {
+                if(!closed && !backgrounded && epoch==round) {
                     message("")
-                    lockControls()
                     seq=-1L
                     last=0L
                     a.markRoute(wifiRoute,false)
                     status.background=a.statusPanel(false)
-                    status.text=if(failures>0)"Reconnecting…" else if(watching)"Connecting…" else "Authorizing…"
+                    status.text=if(failures>0)"Reconnecting…" else "Connecting…"
                 }
             }
             try {
                 phase="TLS library initialization"
                 val crypto=BcTlsCrypto(java.security.SecureRandom())
-                phase="Check Wi-Fi, Bluetooth, an 8-digit bridge PIN and firmware 1.3."
-                if(watching)phase="Pair again via Settings near the station."
+                phase="Pair again via Settings near the station."
                 if(closed)return
-                val grant=if(watching)ViewerStore.read(a,station) else {
-                    check(bluetooth()==session)
-                    link.privateGrant()
-                }
-                val ip=(4..7).joinToString("."){(grant[it].toInt() and 255).toString()}
+                val grant=ViewerStore.read(a,station)
+                val ip=currentIp ?: (4..7).joinToString("."){(grant[it].toInt() and 255).toString()}
                 val key=grant.copyOfRange(32,64)
                 secret=key
                 grant.fill(0)
@@ -478,9 +375,9 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
                     override fun getSupportedVersions()=arrayOf(ProtocolVersion.TLSv12)
                     override fun getSupportedCipherSuites()=intArrayOf(CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256)
                 }
-                Thread.sleep(if(watching)150L else 500L)
+                Thread.sleep(150)
                 if(closed)return
-                check(wifi==route && !socket.isClosed)
+                check(!backgrounded && wifi==route && !socket.isClosed)
                 route.bindSocket(socket)
                 socket.connect(InetSocketAddress(ip,8443),4000)
                 expiresAt=SystemClock.elapsedRealtime()+12000L
@@ -494,60 +391,19 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
                 phase="Session ended. Reconnecting…"
                 val reader=tls.inputStream.bufferedReader()
                 var beat=0L
-                var expected=0
-                var note=""
-                var until=0L
-                var candidate=0L
-                var since=0L
-                var downgraded=watching
                 while(!closed) {
                     val line=reader.readLine() ?: break
                     val d=org.json.JSONObject(line)
                     val now=SystemClock.elapsedRealtime()
                     val id=d.optLong("seq",-1)
-                    if(id>=0 && id==lastSeq)continue
-                    lastSeq=id
-                    expiresAt=now+5000L
-                    val bt=bluetooth()
-                    if(!d.optBoolean("bt") || bt!=session) downgraded=true
-                    if(downgraded) {
-                        readOnly=true
-                        target.set(0)
-                        expected=0
-                        note=""
-                        if(candidate!=bt){candidate=bt;since=now}
-                        if(bt!=0L && now-since>=5000L && now>=retryControlAt) {
-                            switchToControl=true
-                            break
-                        }
-                    }
-                    val valid=d.optBoolean("valid")
-                    val set=d.optInt("setpoint",0)
-                    if(expected==0 && now>=until)note=""
-                    val t=target.getAndSet(0)
-                    if(mayControl() && t!=0 && valid && set>0 && now-requestedAt<1500 && link.confirmPrivate(t)) {
-                        Thread.sleep(180)
-                        if(!mayControl() || epoch!=round)continue
-                        tls.outputStream.write(byteArrayOf((t shr 8).toByte(),t.toByte()))
-                        tls.outputStream.flush()
-                        expected=t
-                        note="Sent $t °C · checking target"
-                    } else if(t!=0) {
-                        note="Request not sent. Check station."
-                        until=now+3500
-                    } else if(now-beat>=1600) {
+                    if(now-beat>=1200L) {
                         tls.outputStream.write(byteArrayOf(0,0))
                         tls.outputStream.flush()
                         beat=now
                     }
-                    if(expected!=0 && t==0 && (set==expected || now-requestedAt>3500)) {
-                        note=if(set==expected)"Target $set °C observed" else "Target unconfirmed. Check station."
-                        until=now+3000
-                        expected=0
-                    }
-                    val text=note
-                    val authorized=!downgraded && valid
-                    if(authorized) hadControl=true
+                    if(id>=0 && id==lastSeq)continue
+                    lastSeq=id
+                    expiresAt=now+5000L
                     if(!received) {
                         if(failures>0) detailText="Recovered after $failures retries · $firstFailure"
                         failures=0
@@ -556,15 +412,12 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
                     }
                     a.runOnUiThread {
                         if(!closed && epoch==round) {
-                            if(authorized && generation==session && session!=0L && session==bluetooth() && SystemClock.elapsedRealtime()-now<1200L) {
-                                if(readOnly){ readOnly=false; showAccess(true) }
-                            } else lockControls()
-                            render(d,now,text)
+                            render(d,now,"")
                         }
                     }
                 }
             } catch(e:Exception) {
-                if(!closed) {
+                if(!closed && !backgrounded) {
                     val detail=when(e) {
                         is TlsFatalAlertReceived -> "Peer alert "+e.alertDescription
                         is TlsFatalAlert -> "Client alert "+e.alertDescription
@@ -575,46 +428,42 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
                 }
             } finally {
                 secret?.fill(0)
-                readOnly=true
                 epoch++
-                target.set(0)
                 runCatching { socket.close() }
                 expiresAt=0L
                 activeSocket=null
             }
             if(closed)return
-            if(!switchToControl) {
+            if(backgrounded)continue
+            run {
                 failures++
+                val time=SystemClock.elapsedRealtime()
+                if(time>=nextLookup){
+                    nextLookup=time+12000L
+                    a.runOnUiThread {
+                        if(!closed && !backgrounded)a.resolveBridge(this,station){ ip->
+                            if(!closed && currentIp!=ip){
+                                currentIp=ip
+                                wake.release()
+                            }
+                        }
+                    }
+                }
                 if(firstFailure.isEmpty()) firstFailure=phase
                 detailText="First: $firstFailure\nLast: $phase"
-                preferViewer=paired && (watching || current!=bluetooth() || hadControl) && failures<3
             }
             val ended=epoch
             a.runOnUiThread {
                 if(!closed && epoch==ended) {
-                    lockControls()
-                    if(!switchToControl) {
-                        offline("Reconnecting…  ·  $failures")
+                    run {
+                        offline(if(failures>=3)"Check station Wi-Fi and viewer pairing in Settings. Retrying…" else "Reconnecting…  ·  $failures")
                         info.text=detailText
                     }
                 }
             }
-            if(switchToControl) {
-                preferViewer=false
-                retryControlAt=0L
-                backoff=1000L
-                continue
-            }
-            // Failed control handshakes must not monopolize the single ESP32 TLS listener.
-            if(!watching && !hadControl && paired) {
-                if(bluetooth()==session)runCatching {link.endPrivate()}
-                retryControlAt=SystemClock.elapsedRealtime()+15000L
-                retryWait(1500)
-            } else {
-                if(received)backoff=1000L
-                retryWait(backoff)
-                backoff=minOf(5000L,backoff*2)
-            }
+            if(received)backoff=1000L
+            retryWait(backoff)
+            backoff=minOf(5000L,backoff*2)
         }
     }
 }
