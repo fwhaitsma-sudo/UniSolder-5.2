@@ -8,12 +8,12 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "org.unisolder.android.layoutpilot"
+        applicationId = "org.unisolder.android.windowpilot"
         minSdk = 26
         targetSdk = 34
         // the CI passes its run number so every build can be installed over the previous one
         versionCode = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
-        versionName = "1.8"
+        versionName = "1.9"
     }
 
     packaging {
