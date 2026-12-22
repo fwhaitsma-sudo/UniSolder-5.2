@@ -454,8 +454,8 @@ class MainActivity : Activity(), DeviceLink.Listener {
             else isClickable=false
         })
         add(Button(this).apply {
-            text="Setup"
-            setOnClickListener { close?.invoke(); quickWifi(true) }
+            text="Settings"
+            setOnClickListener { close?.invoke(); window.decorView.post { wifiSetupDialog() } }
         })
         if(wifi!=null)spaceButtons(row)
         return android.widget.HorizontalScrollView(this).apply {
@@ -586,6 +586,17 @@ class MainActivity : Activity(), DeviceLink.Listener {
         fwProgress.progressTintList = ColorStateList.valueOf(Color.rgb(255, 193, 7))   // yellow, like the sliders
         col.addView(fwProgress, LinearLayout.LayoutParams(MATCH, WRAP))
 
+        col.addView(Button(this).apply {
+            text="Authorize ESP32 update"
+            setOnClickListener {
+                if(updating || !link.connected || !link.viaBluetooth) {
+                    showMessage("ESP32","Connect via Bluetooth and finish any current update first.")
+                } else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type="*/*"
+                },5281)
+            }
+        })
         logView = TextView(this)
         logView.typeface = Typeface.MONOSPACE
         logView.textSize = 11f
@@ -649,7 +660,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
         for (d in devs) items.add((d.name ?: "?") + "\n" + d.address)
         items.add("Do not use Bluetooth")
         if (link.viaBluetooth) items.add("Change the bridge PIN\u2026")
-        if (link.viaBluetooth) items.add("Wi-Fi setup")
         AlertDialog.Builder(this)
             .setTitle("Bluetooth bridge")
             .setMessage(if (devs.isEmpty()) "Pair the \"UniSolder\" device in the Android Bluetooth settings first." else null)
@@ -659,8 +669,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
                     askPin()
                 } else if (which == devs.size + 1) {
                     askNewPin()
-                } else if (which == devs.size + 2) {
-                    wifiSetupDialog()
                 } else {
                     io.execute {
                         link.stopBluetooth()
@@ -712,7 +720,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
             }
             if(!setupOnly && link.btPin.length!=8){ wifiPin(link.btAddress,false); return }
         }
-        val wait=AlertDialog.Builder(this).setTitle(if(setupOnly)"Wi-Fi setup" else "Private Wi-Fi")
+        val wait=AlertDialog.Builder(this).setTitle(if(setupOnly)"Settings" else "Private Wi-Fi")
             .setMessage("Connecting to the Bluetooth bridge…")
             .setNegativeButton("Cancel",null).show()
         pendingWifi=wait
@@ -787,126 +795,258 @@ class MainActivity : Activity(), DeviceLink.Listener {
             }.setNegativeButton("Cancel",null).show()
     }
 
-    private fun wifiSetupDialog() {
-        val box = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(dp(18), dp(6), dp(18), dp(6))
-        }
-        val state = android.widget.TextView(this)
-        val ssid = android.widget.EditText(this).apply { hint = "2.4 GHz SSID"; setSingleLine() }
-        val key = android.widget.EditText(this).apply {
-            hint = "Password"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            isSaveEnabled = false
-        }
-        box.addView(state)
-        box.addView(ssid)
-        box.addView(key)
-        fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
-        fun request(cmd: String) {
-            state.text = "Waiting for bridge…"
-            for (i in 0 until box.childCount) box.getChildAt(i).isEnabled = false
-            io.execute {
-                val result = runCatching { link.wifiRequest(cmd) }.getOrDefault("Connection interrupted")
-                runOnUiThread {
-                    state.text = result
-                    for (i in 0 until box.childCount) box.getChildAt(i).isEnabled = true
+    private var lastSignal:Triple<String,Int,Long>?=null
+    internal fun rememberSignal(station:String,rssi:Int) {
+        if(rssi in -127..-1)lastSignal=Triple(station,rssi,android.os.SystemClock.elapsedRealtime())
+    }
+    private val networkPrefs by lazy { getSharedPreferences("network_display",MODE_PRIVATE) }
+
+    private fun offerViewer(address:String, session:Long, done:(String)->Unit) {
+        if(session==0L || link.sessionFor(address)!=session || isFinishing || isDestroyed)return
+        AlertDialog.Builder(this).setTitle("Pair Wi-Fi viewer?")
+            .setMessage("Allow this phone to view the station over local Wi-Fi outside Bluetooth range? This replaces any previous viewer. Control still requires Bluetooth.")
+            .setPositiveButton("Pair"){_,_->
+                io.execute {
+                    val result=runCatching {
+                        check(link.sessionFor(address)==session && link.btPin.length==8)
+                        val frame=link.pairViewer()
+                        try {
+                            check(link.sessionFor(address)==session)
+                            ViewerStore.save(this,address,frame)
+                        } finally { frame.fill(0) }
+                        "Viewer paired"
+                    }.getOrElse { "Pairing not confirmed. Check Wi-Fi and the 8-digit bridge PIN." }
+                    runOnUiThread { if(!isFinishing && !isDestroyed)done(result) }
+                }
+            }.setNegativeButton("Not now"){_,_->done("")}
+            .setOnCancelListener { done("") }.show()
+    }
+
+    private fun suggestViewer() {
+        val address=link.btAddress
+        val session=link.sessionFor(address)
+        fun eligible()=session!=0L && link.sessionFor(address)==session && link.btPin.length==8 &&
+            !isFinishing && !isDestroyed && !updating && pendingWifi==null && hasWindowFocus() &&
+            !ViewerStore.has(this,address) && !networkPrefs.contains("asked.$address")
+        if(!eligible())return
+        io.execute {
+            val reply=runCatching { if(link.sessionFor(address)==session)link.wifiRequest("STATUS") else "" }.getOrDefault("")
+            runOnUiThread {
+                if(eligible() && reply.startsWith("Bridge 1.5a") && reply.contains("\nConnected ")) {
+                    networkPrefs.edit().putBoolean("asked.$address",true).apply()
+                    offerViewer(address,session){ if(it.isNotBlank())Toast.makeText(this,it,Toast.LENGTH_LONG).show() }
                 }
             }
         }
-        fun action(label: String, runAction: () -> Unit) {
-            box.addView(android.widget.Button(this).apply {
-                text = label
-                setOnClickListener { runAction() }
-            })
+    }
+
+    private fun wifiSetupDialog() {
+        val address=link.btAddress
+        val session=link.sessionFor(address)
+        fun online()=session!=0L && link.sessionFor(address)==session
+        val dialog=android.app.Dialog(this,android.R.style.Theme_Material_NoActionBar)
+        fun col()=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        val root=col().apply { setBackgroundColor(Color.parseColor("#090B0E"));setPadding(dp(16),dp(12),dp(16),dp(12)) }
+        val box=col()
+        fun label(t:String,size:Int=14,color:String="#AAB4C0")=TextView(this).apply {
+            text=t;textSize=size.toFloat();setTextColor(Color.parseColor(color));setPadding(0,dp(6),0,dp(6))
         }
-        fun manageViewer(pair:Boolean) {
-            for(i in 0 until box.childCount)box.getChildAt(i).isEnabled=false
-            state.text=if(pair)"Pairing viewer…" else "Revoking viewer…"
-            val address=link.btAddress
+        fun section(name:String)=col().apply {
+            background=panel()
+            setPadding(dp(14),dp(8),dp(14),dp(12))
+            addView(label(name,17,"#FFB454").apply { setTypeface(Typeface.DEFAULT,Typeface.BOLD) })
+            box.addView(this,LinearLayout.LayoutParams(MATCH,WRAP).apply { bottomMargin=dp(12) })
+        }
+        fun LinearLayout.action(title:String,fn:()->Unit)=Button(this@MainActivity).also { b->
+            b.text=title;b.textSize=14f;b.isAllCaps=false;b.minHeight=dp(46)
+            b.setOnClickListener { fn() }
+            addView(b,LinearLayout.LayoutParams(MATCH,WRAP).apply {topMargin=dp(6)})
+        }
+        root.addView(label("Settings",23,"#FFFFFF").apply { setTypeface(Typeface.DEFAULT,Typeface.BOLD) })
+        root.addView(ScrollView(this).apply{addView(box)},LinearLayout.LayoutParams(MATCH,0,1f))
+        val feedback=label("",14,"#67D8BD")
+        root.addView(feedback)
+        root.action("Close"){dialog.dismiss()}
+        dialog.setContentView(root)
+        val wifi=section("Wi-Fi")
+        val toggle=android.widget.Switch(this).apply { text="Station Wi-Fi";minHeight=dp(44);isEnabled=false }
+        wifi.addView(toggle)
+        val state=label(if(online())"Checking…" else "Connect Bluetooth to manage the station.")
+        wifi.addView(state)
+        val viewer=label("")
+        wifi.addView(viewer)
+        val editor=col().apply {visibility=View.GONE}
+        val advanced=col().apply {visibility=View.GONE}
+        val ssid=android.widget.EditText(this).apply { hint="2.4 GHz SSID";setSingleLine() }
+        val key=android.widget.EditText(this).apply {
+            hint="Password";isSaveEnabled=false
+            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val diagnostic=label("",12)
+        var busy=false
+        var connected=false
+        var saved=false
+        var enabled=false
+        var ready=false
+        var prompted=false
+        var next=0L
+        lateinit var pair:Button
+        lateinit var change:Button
+        lateinit var revoke:Button
+        lateinit var forget:Button
+        fun sync(){
+            val known=ViewerStore.has(this,address)
+            val ok=online() && !busy
+            viewer.text=if(known)"Viewer key saved on this phone" else "Viewer not paired on this phone"
+            pair.visibility=if(known)View.GONE else View.VISIBLE
+            pair.isEnabled=ok && connected
+            change.isEnabled=ok
+            revoke.isEnabled=ok
+            forget.isEnabled=ok && saved
+            toggle.isChecked=enabled
+            toggle.isEnabled=ok && saved
+            for(i in 0 until editor.childCount)editor.getChildAt(i).isEnabled=ok
+            if(!online()) state.text="Connect Bluetooth to manage the station."
+        }
+        fun pairNow(){
+            if(!online() || busy)return
+            if(link.btPin.length!=8){feedback.text="Set an 8-digit PIN under Bluetooth first.";return}
+            busy=true;sync()
+            networkPrefs.edit().putBoolean("asked.$address",true).apply()
+            offerViewer(address,session){ result->
+                busy=false
+                if(dialog.isShowing){feedback.text=result;sync()}
+            }
+        }
+        fun request(cmd:String="STATUS",name:String=""){
+            if(!online() || busy)return
+            busy=true
+            if(cmd!="STATUS"){feedback.text="Updating…";sync()}
             io.execute {
                 val result=runCatching {
-                    check(address.isNotEmpty() && link.connected && link.viaBluetooth)
-                    if(pair) {
-                        check(link.btPin.length==8)
-                        val frame=link.pairViewer()
-                        ViewerStore.save(this,address,frame)
-                        "Viewer paired. Use Wi-Fi on the home screen, even without Bluetooth."
-                    } else {
-                        val response=link.wifiRequest("VIEWOFF")
-                        if(response=="Viewer revoked")ViewerStore.forget(this)
-                        response
-                    }
-                }.getOrElse { "Not confirmed. Check bridge 1.5a, Wi-Fi and the 8-digit PIN. Retry or revoke." }
+                    check(link.sessionFor(address)==session)
+                    link.wifiRequest(cmd)
+                }.getOrDefault("Connection interrupted")
                 runOnUiThread {
-                    if(box.isAttachedToWindow) {
-                        state.text=result
-                        for(i in 0 until box.childCount)box.getChildAt(i).isEnabled=true
+                    busy=false
+                    val line=result.substringAfterLast('\n')
+                    val success=result.startsWith("Bridge ") && !line.startsWith("Request failed")
+                    if(cmd=="VIEWOFF" && result=="Viewer revoked" && ViewerStore.has(this,address))ViewerStore.forget(this)
+                    if(success && cmd=="FORGET" && line=="No network saved"){
+                        networkPrefs.edit().remove("ssid.$address").apply()
+                        if(ViewerStore.has(this,address))ViewerStore.forget(this)
+                        lastSignal=null
+                    }
+                    if(success && name.isNotEmpty()){
+                        networkPrefs.edit().putString("ssid.$address",name).apply()
+                        lastSignal=null
+                    }
+                    if(!dialog.isShowing)return@runOnUiThread
+                    if(cmd!="STATUS") feedback.text=if(cmd=="VIEWOFF")result else if(success)"" else line
+                    if(success){
+                        diagnostic.text=result.substringBefore('\n')
+                        saved=line!="No network saved"
+                        connected=line.startsWith("Connected ")
+                        enabled=connected || line.startsWith("Connecting")
+                        val title=when {
+                            connected->"Connected  ·  "+line.substringAfter("http://").trimEnd('/')
+                            enabled->"Connecting…"
+                            else->line
+                        }
+                        val configured=networkPrefs.getString("ssid.$address",null)
+                        val sample=lastSignal?.takeIf{it.first==address && connected}
+                        state.text=title+(if(saved && configured!=null)"\nLast configured here  ·  $configured" else "")+
+                            (if(sample!=null)"\nLast signal  ·  ${sample.second} dBm  ·  ${(android.os.SystemClock.elapsedRealtime()-sample.third)/1000}s ago" else "")
+                        if(cmd=="FORGET" || name.isNotEmpty())editor.visibility=View.GONE
+                        ready=result.startsWith("Bridge 1.5a") && connected
+                    } else if(cmd=="STATUS"){state.text=line;connected=false;saved=false;ready=false}
+                    sync()
+                    next=android.os.SystemClock.elapsedRealtime()+if(enabled && !connected)1500L else 5000L
+                    if(ready && !prompted && !ViewerStore.has(this,address) && !networkPrefs.contains("asked.$address") && link.btPin.length==8 && dialog.window?.decorView?.hasWindowFocus()==true){
+                        prompted=true;pairNow()
                     }
                 }
             }
         }
-        action("Pair Wi-Fi viewer") {
-            AlertDialog.Builder(this).setTitle("Allow viewing without Bluetooth?")
-                .setMessage("This phone can read live data over your local Wi-Fi. Replaces any previous viewer. Control still requires Bluetooth.")
-                .setPositiveButton("Pair"){_,_->manageViewer(true)}.setNegativeButton("Cancel",null).show()
-        }
-        action("Revoke Wi-Fi viewer") {
-            AlertDialog.Builder(this).setMessage("Disconnect the viewer and delete its key from the bridge?")
-                .setPositiveButton("Revoke"){_,_->manageViewer(false)}.setNegativeButton("Cancel",null).show()
-        }
-        action("Private Wi-Fi dashboard") {
-            PrivateMonitor(this, link, toolsPage, controlPage) { monitorSample }.show()
-        }
-        action("Scan networks") {
-            state.text = "Scanning on ESP32…"
-            for (i in 0 until box.childCount) box.getChildAt(i).isEnabled = false
+        fun scan(){
+            if(busy || !online())return
+            busy=true;feedback.text="Scanning…";sync()
             io.execute {
-                val rows = runCatching { link.scanWifi() }.getOrNull()
+                val rows=runCatching { check(link.sessionFor(address)==session);link.scanWifi() }.getOrNull()
                 runOnUiThread {
-                    for (i in 0 until box.childCount) box.getChildAt(i).isEnabled = true
-                    if (!box.isAttachedToWindow) return@runOnUiThread
-                    state.text = if (rows == null) "Scan failed. Check bridge firmware or retry."
-                        else "Visible networks: " + rows.size
-                    if (!rows.isNullOrEmpty()) {
-                        AlertDialog.Builder(this).setTitle("2.4 GHz networks")
-                            .setItems(rows.map { it.second }.toTypedArray()) { _, pos ->
-                                ssid.setText(rows[pos].first)
-                                key.text.clear()
-                                key.requestFocus()
-                            }.setNegativeButton("Cancel", null).show()
-                    }
+                    busy=false
+                    if(!dialog.isShowing)return@runOnUiThread
+                    sync()
+                    feedback.text=if(rows.isNullOrEmpty())"Enter the network name manually or scan again." else ""
+                    if(!rows.isNullOrEmpty() && online())AlertDialog.Builder(this).setTitle("2.4 GHz networks")
+                        .setItems(rows.map{it.second}.toTypedArray()){_,pos->
+                            ssid.setText(rows[pos].first);key.text.clear();key.requestFocus()
+                        }.setNegativeButton("Enter manually",null).show()
                 }
             }
         }
-        action("Save and connect") {
-            val s = ssid.text.toString().toByteArray()
-            val k = key.text.toString().toByteArray()
-            if (s.size !in 1..32 || k.size !in 8..63 || k.any { it.toInt() !in 32..126 }) {
-                state.text = "SSID 1–32 bytes, password 8–63 printable ASCII characters."
+        pair=wifi.action("Pair Wi-Fi viewer"){pairNow()}
+        change=wifi.action("Change network"){
+            if(editor.visibility==View.VISIBLE){key.text.clear();editor.visibility=View.GONE}
+            else {editor.visibility=View.VISIBLE;scan()}
+        }
+        wifi.addView(editor)
+        editor.addView(ssid)
+        editor.addView(key)
+        editor.action("Choose network"){scan()}
+        editor.action("Save and connect"){
+            if(busy || !online())return@action
+            val name=ssid.text.toString()
+            val s=name.toByteArray()
+            val k=key.text.toString().toByteArray()
+            fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
+            if(s.size !in 1..32 || k.size !in 8..63 || k.any{it.toInt() !in 32..126}){
+                feedback.text="SSID 1–32 bytes, password 8–63 printable ASCII characters."
             } else {
                 key.text.clear()
-                request("SET:" + hex(s) + ":" + hex(k))
+                request("SET:"+hex(s)+":"+hex(k),name)
+            }
+            k.fill(0)
+        }
+        toggle.setOnClickListener {
+            val command=if(toggle.isChecked)"ON" else "OFF"
+            toggle.isChecked=enabled
+            request(command)
+        }
+        wifi.action("Advanced"){
+            advanced.visibility=if(advanced.visibility==View.VISIBLE)View.GONE else View.VISIBLE
+        }
+        wifi.addView(advanced)
+        advanced.addView(diagnostic)
+        val repair=advanced.action("Replace viewer pairing"){pairNow()}
+        revoke=advanced.action("Revoke Wi-Fi viewer"){
+            AlertDialog.Builder(this).setMessage("Disconnect the viewer and delete its key from the bridge?")
+                .setPositiveButton("Revoke"){_,_->request("VIEWOFF")}.setNegativeButton("Cancel",null).show()
+        }
+        forget=advanced.action("Forget network"){
+            AlertDialog.Builder(this).setMessage("Remove Wi-Fi credentials and revoke viewer access on the bridge?")
+                .setPositiveButton("Forget"){_,_->request("FORGET")}.setNegativeButton("Cancel",null).show()
+        }
+        val bt=section("Bluetooth")
+        bt.addView(label(if(online())"Connected  ·  $address" else "Not connected"))
+        if(!online())bt.action("Connect to bridge"){dialog.dismiss();quickWifi(true)}
+        bt.action("Choose bridge"){dialog.dismiss();chooseBluetooth()}
+        if(online())bt.action("Change bridge PIN"){dialog.dismiss();askNewPin()}
+        bt.action(if(link.btEnabled)"Turn Bluetooth off" else "Enable Bluetooth"){dialog.dismiss();toggleBluetooth()}
+        val poll=object:Runnable {
+            override fun run(){
+                if(!dialog.isShowing || isDestroyed || isFinishing)return
+                if(session!=0L && !online()){dialog.dismiss();return}
+                repair.visibility=if(ViewerStore.has(this@MainActivity,address) && connected)View.VISIBLE else View.GONE
+                if(!busy && online() && dialog.window?.decorView?.hasWindowFocus()==true && !link.busy && android.os.SystemClock.elapsedRealtime()>=next)request()
+                ui.postDelayed(this,500)
             }
         }
-        action("Refresh status") { request("STATUS") }
-        action("Enable saved network") { request("ON") }
-        action("Turn Wi-Fi off") { request("OFF") }
-        action("Authorize ESP32 update") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-            }, 5281)
-        }
-        action("Forget network") {
-            AlertDialog.Builder(this).setMessage("Remove saved Wi-Fi credentials from the bridge?")
-                .setPositiveButton("Forget") { _, _ -> request("FORGET") }.setNegativeButton("Cancel", null).show()
-        }
-        AlertDialog.Builder(this).setTitle("Wi-Fi setup")
-            .setMessage("Bridge 1.5a and an 8-digit PIN are required to pair a viewer. Bluetooth is required for pairing and control.")
-            .setView(android.widget.ScrollView(this).apply { addView(box) })
-            .setNegativeButton("Close", null).show()
-        request("STATUS")
+        dialog.setOnDismissListener {ui.removeCallbacks(poll);key.text.clear()}
+        dialog.show()
+        dialog.window?.setLayout(MATCH,MATCH)
+        sync()
+        ui.post(poll)
     }
 
     private fun askNewPin() {
@@ -961,6 +1101,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
         connectButton.visibility = if (connected) View.GONE else View.VISIBLE
         updateBtButton()
         if (connected) {
+            ui.postDelayed({ suggestViewer() },2500)
             chart.clear()
             refAdc = Float.NaN
             resetTip()
