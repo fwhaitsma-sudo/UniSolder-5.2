@@ -116,11 +116,13 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     override fun onResume() {
         super.onResume()
+        link.foreground=true
         ui.removeCallbacks(pollTick)
         ui.post(pollTick)
     }
 
     override fun onPause() {
+        link.foreground=false
         ui.removeCallbacks(pollTick)
         super.onPause()
     }
