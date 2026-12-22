@@ -81,14 +81,15 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         last=0L
         a.markRoute(wifiRoute,false)
         lockControls()
-        status.text="Offline"
+        status.background=a.statusPanel(false)
+        status.text=if(reason.startsWith("Reconnecting"))"Reconnecting…" else "Offline"
         status.setTextColor(amber)
         actual.text="—"
         setText.text="—"
         power.text="—"
         bar.progress=0
         chart.notice="No data"
-        message(reason)
+        message(if(reason.startsWith("Reconnecting"))"" else reason)
     }
     @Volatile private var expiresAt=0L
     private val watchdog=object:Runnable {
@@ -135,7 +136,8 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         if(d.has("rssi"))a.rememberSignal(station,d.optInt("rssi"))
 
         change.isEnabled=!absent && !paused && set>0 && mayControl()
-        status.text=if(paused)"Paused" else if(readOnly)"View only" else "● Wi-Fi"
+        val mode=if(paused)"Paused" else if(readOnly)"View only" else "● Live"
+        if(status.text.toString()!=mode){status.background=a.statusPanel(true);status.text=mode}
         status.setTextColor(if(paused)amber else mint)
         info.text=String.format(Locale.US,"TLS  ·  %d dBm  ·  %.1f Hz (5 s)\nInterval %d ms  ·  Max %d ms  ·  Gaps >500 ms: %d\n%s",
             d.optInt("rssi"),hz,interval,worst,gaps,if(diag!=null)"Wi-Fi: all nine traces" else "Wi-Fi: Set, Temp, Power · other traces via BT")
@@ -183,28 +185,11 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             text=t
             setOnClickListener { run() }
         }
-        val head=row()
-        status.apply {
-            gravity=Gravity.CENTER
-            minHeight=dp(28)
-            textSize=12f
-            background=dashboardPanel().apply { setColor(Color.parseColor("#10312C")) }
-            setOnClickListener {
-                info.visibility=if(info.visibility==View.VISIBLE)View.GONE else View.VISIBLE
-            }
+        box.addView(a.liveHeader(status,dp(8)))
+        status.background=a.statusPanel(false)
+        status.setOnClickListener {
+            info.visibility=if(info.visibility==View.VISIBLE)View.GONE else View.VISIBLE
         }
-        head.part(status)
-        head.addView(label("×",28,Color.WHITE).apply {
-            gravity=Gravity.CENTER
-            includeFontPadding=false
-            contentDescription="Close dashboard"
-            isFocusable=true
-            val ripple=android.util.TypedValue()
-            if(a.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,ripple,true))
-                setBackgroundResource(ripple.resourceId)
-            setOnClickListener { dialog.dismiss() }
-        },dp(48),dp(40))
-        box.addView(head)
         box.addView(a.connectionBar(wifiRoute) { dialog.dismiss() })
         state.setTextColor(amber)
         state.textSize=14f
@@ -465,12 +450,13 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             var lastSeq=-1L
             a.runOnUiThread {
                 if(!closed && epoch==round) {
-                    message(if(failures>0)"Reconnecting…  ·  $failures" else "")
+                    message("")
                     lockControls()
                     seq=-1L
                     last=0L
                     a.markRoute(wifiRoute,false)
-                    status.text=if(watching)"Connecting…" else "Authorizing…"
+                    status.background=a.statusPanel(false)
+                    status.text=if(failures>0)"Reconnecting…" else if(watching)"Connecting…" else "Authorizing…"
                 }
             }
             try {
