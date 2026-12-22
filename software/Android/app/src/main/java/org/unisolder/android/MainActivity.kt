@@ -346,6 +346,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
         metrics.addView(powerRow)
 
         chart = ChartView(this)
+        page.addView(chart.windowPicker(), LinearLayout.LayoutParams(MATCH,dp(48)))
         chart.background = panel()
         page.addView(chart, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin=dp(8) })
 
