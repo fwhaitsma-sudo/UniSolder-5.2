@@ -185,7 +185,8 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
             var t = Math.ceil((axLo / step).toDouble()).toFloat() * step
             while (t <= axHi) {
                 val y = bottom - (t - axLo) / (axHi - axLo) * h
-                canvas.drawText(String.format(java.util.Locale.US, if (step < 1f) "%.1f" else "%.0f", t), right + 3f * density, y + 4f * density, textPaint)
+                if (y + 4f * density >= top + 10f * density + textPaint.fontSpacing)
+                    canvas.drawText(String.format(java.util.Locale.US, if (step < 1f) "%.1f" else "%.0f", t), right + 3f * density, y + 4f * density, textPaint)
                 t += step
             }
             canvas.drawText("\u03A9", right + 3f * density, top + 10f * density, textPaint)
