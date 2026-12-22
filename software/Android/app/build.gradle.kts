@@ -8,12 +8,12 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "org.unisolder.android.reconnectpilot"
+        applicationId = "org.unisolder.android.backuppilot"
         minSdk = 26
         targetSdk = 34
         // the CI passes its run number so every build can be installed over the previous one
         versionCode = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
-        versionName = "1.6"
+        versionName = "1.7"
     }
 
     packaging {
