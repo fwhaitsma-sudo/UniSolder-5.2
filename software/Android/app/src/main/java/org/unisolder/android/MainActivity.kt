@@ -195,30 +195,12 @@ class MainActivity : Activity(), DeviceLink.Listener {
         connectButton = Button(this)
         connectButton.text = "Retry"
         connectButton.setOnClickListener { link.retry() }
-        val routes = LinearLayout(this).apply { tag="routes"; setPadding(dp(8),0,dp(8),0) }
         fun strip(row:LinearLayout) = android.widget.HorizontalScrollView(this).apply {
             isFillViewport=true
             addView(row, FrameLayout.LayoutParams(WRAP,WRAP))
         }
-        routes.addView(connectButton,LinearLayout.LayoutParams(WRAP,dp(48),1f))
-        btButton = Button(this)
-        btButton.setOnClickListener {
-            // with the cable connected the button only shows the connection type
-            if (!(link.connected && !link.viaBluetooth)) chooseBluetooth()
-        }
+        root.addView(connectionBar())
         updateBtButton()
-        routes.addView(btButton,LinearLayout.LayoutParams(WRAP,dp(48),1f))
-        routes.addView(Button(this).apply {
-            text="Wi-Fi"
-            setTextColor(Color.parseColor("#67D8BD"))
-            setOnClickListener { quickWifi() }
-        },LinearLayout.LayoutParams(WRAP,dp(48),1f))
-        routes.addView(Button(this).apply {
-            text="Setup"
-            setOnClickListener { quickWifi(true) }
-        },LinearLayout.LayoutParams(WRAP,dp(48),1f))
-        root.addView(statusRow)
-        root.addView(strip(routes))
 
         val content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
@@ -444,6 +426,52 @@ class MainActivity : Activity(), DeviceLink.Listener {
     }
 
     private lateinit var btButton: Button
+
+    internal fun markRoute(button:Button, live:Boolean) {
+        if(button.isSelected==live)return
+        button.isSelected=live
+        if(live) button.background=panel("#10312C",14)
+        else button.setBackgroundResource(R.drawable.monitor_button)
+        button.setTextColor(if(live) Color.parseColor("#67D8BD") else Color.WHITE)
+    }
+
+    internal fun connectionBar(wifi:Button?=null, close:(()->Unit)?=null):View {
+        val row=LinearLayout(this).apply {
+            tag="routes"
+            val inset=if(wifi==null)dp(8) else 0
+            setPadding(inset,0,inset,0)
+        }
+        fun add(b:Button) { row.addView(b,LinearLayout.LayoutParams(WRAP,dp(48),1f)) }
+        if(wifi==null)add(connectButton)
+        val local=Button(this).apply {
+            text="Bluetooth"
+            setOnClickListener {
+                if(close!=null) {
+                    close()
+                    window.decorView.post { showPage(0) }
+                    if(!link.connected) {
+                        if(link.btEnabled && link.btAddress.isNotEmpty())link.retry() else chooseBluetooth()
+                    }
+                } else if(!link.connected || link.viaBluetooth) chooseBluetooth()
+            }
+        }
+        if(wifi==null)btButton=local
+        add(local)
+        add((wifi ?: Button(this)).apply {
+            text="Wi-Fi"
+            if(wifi==null)setOnClickListener { quickWifi() }
+            else isClickable=false
+        })
+        add(Button(this).apply {
+            text="Setup"
+            setOnClickListener { close?.invoke(); quickWifi(true) }
+        })
+        if(wifi!=null)spaceButtons(row)
+        return android.widget.HorizontalScrollView(this).apply {
+            isFillViewport=true
+            addView(row,FrameLayout.LayoutParams(WRAP,WRAP))
+        }
+    }
     private lateinit var moreStatus: TextView
     private lateinit var moreToggle: Button
 
@@ -501,6 +529,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     /** Hidden while Bluetooth is locked. Otherwise it names the connection in use: "USB" (does nothing) or "Bluetooth" (opens the bridge settings). */
     private fun updateBtButton() {
+        markRoute(btButton,link.connected)
         if (!link.btEnabled) {
             btButton.visibility = View.GONE
             return
