@@ -171,7 +171,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
         statusText = TextView(this)
         statusText.text = "Not connected"
-        val statusRow = liveHeader(statusText)
+        root.addView(liveHeader(statusText))
         connectButton = Button(this)
         connectButton.text = "Retry"
         connectButton.setOnClickListener { link.retry() }
