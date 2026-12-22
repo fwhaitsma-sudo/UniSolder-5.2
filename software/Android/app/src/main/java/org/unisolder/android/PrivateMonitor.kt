@@ -15,7 +15,7 @@ import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto
 
 internal class PrivateMonitor(private val a: MainActivity, private val link: DeviceLink,
     private val tools: ToolsPage? = null,
-    private val currentIp:String?=null,
+    @Volatile private var currentIp:String?=null,
     private val sample: () -> Triple<Long, Sample, Boolean>? = { null }) {
     private val station=link.btAddress
     @Volatile private var activeSocket:Socket?=null
@@ -319,6 +319,7 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         }
     }
     private fun stream() {
+        var nextLookup=0L
         var failures=0
         var waiting=false
         var firstFailure=""
@@ -433,6 +434,18 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             if(backgrounded)continue
             run {
                 failures++
+                val time=SystemClock.elapsedRealtime()
+                if(time>=nextLookup){
+                    nextLookup=time+12000L
+                    a.runOnUiThread {
+                        if(!closed && !backgrounded)a.resolveBridge(this,station){ ip->
+                            if(!closed && currentIp!=ip){
+                                currentIp=ip
+                                wake.release()
+                            }
+                        }
+                    }
+                }
                 if(firstFailure.isEmpty()) firstFailure=phase
                 detailText="First: $firstFailure\nLast: $phase"
             }
@@ -440,7 +453,7 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             a.runOnUiThread {
                 if(!closed && epoch==ended) {
                     run {
-                        offline(if(failures>=3)"Check the viewer pairing in Settings → Advanced. Retrying…" else "Reconnecting…  ·  $failures")
+                        offline(if(failures>=3)"Check station Wi-Fi and viewer pairing in Settings. Retrying…" else "Reconnecting…  ·  $failures")
                         info.text=detailText
                     }
                 }

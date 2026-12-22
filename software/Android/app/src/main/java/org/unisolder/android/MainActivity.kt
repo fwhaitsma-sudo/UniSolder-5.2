@@ -114,6 +114,27 @@ class MainActivity : Activity(), DeviceLink.Listener {
     }
 
     private var wifiMonitor:PrivateMonitor?=null
+    private var resolvingBridge=false
+    internal fun resolveBridge(owner:PrivateMonitor,address:String,accept:(String)->Unit) {
+        if(wifiMonitor!==owner || resolvingBridge || isDestroyed || isFinishing || updating || link.busy)return
+        val session=link.sessionFor(address)
+        if(session==0L)return
+        resolvingBridge=true
+        io.execute {
+            val result=runCatching {
+                if(link.sessionFor(address)==session && !link.busy)link.wifiRequest("STATUS") else ""
+            }.getOrDefault("")
+            runOnUiThread {
+                resolvingBridge=false
+                if(isDestroyed || isFinishing || wifiMonitor!==owner || link.sessionFor(address)!=session)return@runOnUiThread
+                val line=result.substringAfterLast('\n')
+                if(!line.startsWith("Connected ") || !line.contains("http://"))return@runOnUiThread
+                val ip=line.substringAfter("http://").trimEnd('/')
+                val parts=ip.split('.')
+                if(parts.size==4 && parts.all{it.length in 1..3 && it.all{c->c in '0'..'9'} && it.toInt() in 0..255} && ip!="0.0.0.0")accept(ip)
+            }
+        }
+    }
     private fun openViewer(ip:String?=null) {
         if(isDestroyed || isFinishing)return
         if(!ViewerStore.has(this,link.btAddress)){
@@ -713,8 +734,12 @@ class MainActivity : Activity(), DeviceLink.Listener {
     @android.annotation.SuppressLint("MissingPermission")
     private fun quickWifi(setupOnly: Boolean = false) {
         if(pendingWifi!=null || isFinishing || isDestroyed)return
-        if(!setupOnly && !link.connected && ViewerStore.has(this,link.btAddress)){
+        if(!setupOnly && ViewerStore.has(this,link.btAddress)){
             openViewer()
+            return
+        }
+        if(link.connected && link.viaBluetooth){
+            wifiSetupDialog()
             return
         }
         if(link.connected && !link.viaBluetooth) {
@@ -754,37 +779,19 @@ class MainActivity : Activity(), DeviceLink.Listener {
         val deadline=android.os.SystemClock.elapsedRealtime()+20000L
         fun active()=pendingWifi===wait && wait.isShowing && !isDestroyed && !isFinishing
         fun finish() { pendingWifi=null; wait.dismiss() }
-        fun checkBridge(wake:Boolean) {
-            if(!active())return
-            wait.setMessage("Checking the station network…")
-            io.execute {
-                val result=runCatching { link.wifiRequest(if(wake)"ON" else "STATUS") }.getOrDefault("Connection interrupted")
-                runOnUiThread {
-                    if(!active())return@runOnUiThread
-                    val status=result.substringAfterLast('\n')
-                    val current=result.startsWith("Bridge 1.5")
-                    when {
-                        !link.viaBluetooth || !link.connected -> { finish();showMessage("Wi-Fi","Bluetooth disconnected. Tap Wi-Fi to retry.") }
-                        status.startsWith("Connected ") && current -> {
-                            finish()
-                            openViewer(status.substringAfter("http://").trimEnd('/'))
-                        }
-                        android.os.SystemClock.elapsedRealtime()>=deadline -> {finish();wifiSetupDialog()}
-                        current && !wake && status.startsWith("Wi-Fi off") -> checkBridge(true)
-                        current && (wake || status.startsWith("Connecting")) ->
-                            ui.postDelayed({checkBridge(false)},1000)
-                        else -> {finish();wifiSetupDialog()}
-                    }
-                }
+        ui.postDelayed({
+            if(active()){
+                finish()
+                showMessage("Bluetooth","Bridge did not respond. Check the station and retry.")
             }
-        }
+        },20000L)
         fun awaitBluetooth() {
             if(!active())return
             when {
                 link.connected && link.viaBluetooth -> {
                     if(setupOnly){finish();wifiSetupDialog()}
                     else if(link.btPin.length!=8){finish();askNewPin()}
-                    else checkBridge(false)
+                    else {finish();wifiSetupDialog()}
                 }
                 statusText.text.toString().contains("wrong PIN",true) -> {finish();wifiPin(link.btAddress,setupOnly)}
                 android.os.SystemClock.elapsedRealtime()>=deadline || link.connected -> {
