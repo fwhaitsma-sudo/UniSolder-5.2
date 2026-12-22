@@ -44,7 +44,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
     private lateinit var connectButton: Button
     private lateinit var controlPage: ControlPage
     private lateinit var toolsPage: ToolsPage
-    private lateinit var dashboard: DashboardView
     private lateinit var recordButton: Button
     private lateinit var prefs: Prefs
     private lateinit var pidTools: PidTools
@@ -146,9 +145,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (dashboard.visibility == View.VISIBLE) {
-            closeDashboard()
-        } else if (controlPage.closeSettings()) {
+        if (controlPage.closeSettings()) {
             // the settings page was open: closed it
         } else if (updating) {
             Toast.makeText(this, "Firmware update in progress", Toast.LENGTH_SHORT).show()
@@ -205,7 +202,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
         val content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
         toolsPage = ToolsPage(this, io, prefs)
-        dashboard = DashboardView(this) { closeDashboard() }
         pages.add(buildLivePage())
         controlPage = ControlPage(this, link, io)
         pages.add(controlPage.view)
@@ -240,7 +236,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
         val frame = FrameLayout(this)
         frame.addView(root, FrameLayout.LayoutParams(MATCH, MATCH))
-        frame.addView(dashboard, FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(frame)
         spaceButtons(frame)
         toolsPage.onRecordingChanged = { on -> recordButton.text = if (on) "Stop rec" else "Record" }
@@ -363,11 +358,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
         recordButton.text = "Record"
         recordButton.setOnClickListener { toolsPage.toggleRecording() }
         buttons.addView(recordButton, LinearLayout.LayoutParams(0, WRAP, 1f))
-        val dashButton = Button(this)
-        dashButton.text = "Dashboard"
-        dashButton.setOnClickListener { openDashboard() }
-        buttons.addView(dashButton, LinearLayout.LayoutParams(0, WRAP, 1.3f))
-        buttons.addView(chart.windowPicker(), LinearLayout.LayoutParams(0, WRAP, 0.94f))
+        buttons.addView(chart.windowPicker(), LinearLayout.LayoutParams(0, WRAP, 1f))
         page.addView(buttons)
         return page
     }
@@ -981,7 +972,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
             controlPage.onDisconnected()
             toolsPage.onDisconnected()
             pidTools.onDisconnected()
-            dashboard.showNoData()
             setValue.text = "—"
             readout.text = "No data"
             powerBar.progress = 0
@@ -1028,7 +1018,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
             toolsPage.onSample(s, power)
             pidTools.onSample(s)
         }
-        if (dashboard.visibility == View.VISIBLE) { if (noTip) dashboard.showNoTip(s) else dashboard.update(s, power) }
         if (paused) return
         if (refAdc.isNaN()) {
             refAdc = s.adc
@@ -1051,16 +1040,6 @@ class MainActivity : Activity(), DeviceLink.Listener {
             powerBar.progress = Math.round(power)
             powerText.text = String.format(Locale.US, "%.1f%%", power)
         }
-    }
-
-    private fun openDashboard() {
-        dashboard.visibility = View.VISIBLE
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-
-    private fun closeDashboard() {
-        dashboard.visibility = View.GONE
-        if (!updating) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     override fun onInstrumentChange(id: Int) {
