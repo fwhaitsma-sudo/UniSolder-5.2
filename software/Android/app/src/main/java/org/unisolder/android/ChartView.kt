@@ -14,7 +14,7 @@ import android.view.View
  */
 class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
     private val capacity = 32768
-    private val windows = intArrayOf(10,30,60,120,300)
+    private val windows = intArrayOf(10,60,300)
     private val prefs = ctx.getSharedPreferences("trace_windows", Context.MODE_PRIVATE)
     private val key = if (timed) "wifi_seconds" else "local_seconds"
     private var seconds = prefs.getInt(key,60).takeIf { it in windows } ?: 60
@@ -23,18 +23,27 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
         isAllCaps = false
         textSize = 14f
         setTextColor(Color.rgb(130,199,255))
-        fun refresh() { text = "Time window   ·   $seconds s   ▾" }
+        fun duration(value:Int) = if(value==300) "5 min" else "$value s"
+        fun refresh() {
+            text = duration(seconds) + " ▾"
+            contentDescription = "Time window, " + duration(seconds)
+        }
         refresh()
-        setOnClickListener {
-            android.app.AlertDialog.Builder(context)
-                .setTitle("Time window")
-                .setSingleChoiceItems(windows.map { "$it s" }.toTypedArray(), windows.indexOf(seconds)) { dialog, index ->
-                    seconds = windows[index]
-                    prefs.edit().putInt(key,seconds).apply()
-                    refresh()
-                    this@ChartView.invalidate()
-                    dialog.dismiss()
-                }.setNegativeButton("Cancel",null).show()
+        setOnClickListener { anchor ->
+            val popup = android.widget.PopupMenu(context, anchor)
+            for(value in windows) {
+                popup.menu.add(0,value,windows.indexOf(value),duration(value))
+            }
+            popup.menu.setGroupCheckable(0,true,true)
+            popup.menu.findItem(seconds).isChecked = true
+            popup.setOnMenuItemClickListener { item ->
+                seconds = item.itemId
+                prefs.edit().putInt(key,seconds).apply()
+                refresh()
+                this@ChartView.invalidate()
+                true
+            }
+            popup.show()
         }
     }
     private val stamps = LongArray(capacity)
