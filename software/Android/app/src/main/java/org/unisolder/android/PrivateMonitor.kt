@@ -60,8 +60,8 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         gravity=Gravity.CENTER_VERTICAL
     }
     private val actual=label("—",48,amber)
-    private val setText=label("Set  —",18,Color.WHITE)
-    private val power=label("Heater  —",18,mint)
+    private val setText=label("—",24,Color.parseColor("#82C7FF"))
+    private val power=label("—",18,mint)
     private val status=label(if(viewer)"View only" else "Connecting…",14,mint)
     private val info=label("",13,muted)
     private val bar=ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal)
@@ -85,8 +85,8 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         status.text="Offline"
         status.setTextColor(amber)
         actual.text="—"
-        setText.text="Set  —"
-        power.text="Heater  —"
+        setText.text="—"
+        power.text="—"
         bar.progress=0
         chart.notice="No data"
         message(reason)
@@ -143,8 +143,8 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         message(note)
         if(paused)return
         actual.text=if(absent)"No tip" else String.format(Locale.US,"%.1f °C",temp)
-        setText.text=String.format(Locale.US,"Set  %.0f °C",set)
-        power.text=String.format(Locale.US,"Heater  %.1f%%",duty)
+        setText.text=String.format(Locale.US,"%.0f °C",set)
+        power.text=String.format(Locale.US,"%.1f%%",duty)
         bar.progress=(duty*10).toInt()
         chart.notice=if(absent)"No tip" else null
         val missing=Float.NaN
@@ -163,7 +163,7 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
         val box=LinearLayout(a).apply {
             orientation=LinearLayout.VERTICAL
             setBackgroundColor(bg)
-            setPadding(dp(14),dp(8),dp(14),dp(12))
+            setPadding(dp(8),0,dp(8),dp(4))
         }
         fun column()=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL }
         fun row()=LinearLayout(a).apply { isBaselineAligned=false; gravity=Gravity.CENTER_VERTICAL }
@@ -184,10 +184,11 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             setOnClickListener { run() }
         }
         val head=row()
-        head.addView(label("UniSolder",21,amber).apply { setTypeface(typeface,1) })
         status.apply {
             gravity=Gravity.CENTER
-            minHeight=dp(48)
+            minHeight=dp(28)
+            textSize=12f
+            background=dashboardPanel().apply { setColor(Color.parseColor("#10312C")) }
             setOnClickListener {
                 info.visibility=if(info.visibility==View.VISIBLE)View.GONE else View.VISIBLE
             }
@@ -202,7 +203,7 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             if(a.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,ripple,true))
                 setBackgroundResource(ripple.resourceId)
             setOnClickListener { dialog.dismiss() }
-        },dp(48),dp(48))
+        },dp(48),dp(40))
         box.addView(head)
         box.addView(a.connectionBar(wifiRoute) { dialog.dismiss() })
         state.setTextColor(amber)
@@ -219,46 +220,48 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             gravity=Gravity.CENTER_VERTICAL
         }
         val readouts=row()
-        readouts.part(setText)
-        readouts.part(power)
-        metrics.addView(label("Tip temperature",14,muted))
-        actual.setTypeface(actual.typeface,1)
-        actual.setAutoSizeTextTypeUniformWithConfiguration(22,52,2,android.util.TypedValue.COMPLEX_UNIT_SP)
-        actual.maxLines=1
-        metrics.addView(actual,-1,dp(74))
+        fun metric(title:String,value:TextView,size:Int) = column().apply {
+            addView(label(title,13,muted))
+            value.setTypeface(android.graphics.Typeface.DEFAULT,1)
+            value.maxLines=1
+            value.gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            value.setAutoSizeTextTypeUniformWithConfiguration(14,size,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+            addView(value,-1,dp(46))
+        }
+        val tipCol=metric("Tip temperature",actual,33)
+        val setCol=metric("Setpoint",setText,24)
+        readouts.part(tipCol)
+        readouts.part(setCol)
         metrics.addView(readouts)
         bar.max=1000
         bar.progressTintList=android.content.res.ColorStateList.valueOf(mint)
-        metrics.addView(bar,-1,dp(16))
-        val content=column()
-        content.addView(metrics,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)})
-        val plot=column()
-        plot.addView(row().apply {
-            part(label("Temperature  ·  0–500 °C",14,muted))
-            addView(chart.windowPicker().apply {
-                minWidth=0
-                minimumWidth=0
-                setPadding(dp(10),0,dp(10),0)
-            },LinearLayout.LayoutParams(-2,dp(36)))
+        metrics.addView(row().apply {
+            addView(label("Heater duty",13,muted))
+            part(bar)
+            power.gravity=Gravity.END
+            power.minWidth=dp(72)
+            addView(power)
         })
+        val content=column()
+        content.addView(metrics)
+        val plot=column()
         chart.background=dashboardPanel()
         chart.setPadding(0,0,0,0)
-        val heights=a.resources.displayMetrics
-        plot.addView(chart,-1,maxOf(dp(245),heights.heightPixels-dp(624)))
+        plot.addView(chart,LinearLayout.LayoutParams(-1,dp(160),1f).apply {topMargin=dp(8)})
         for(group in chart.series.chunked(3)){
             val line=row()
             for(s in group) {
-                val chip=label("● "+s.name,14,s.color)
+                val chip=label("● "+s.name,13,s.color)
                 fun sync(){ chip.alpha=if(s.visible)1f else 0.66f; chip.isSelected=s.visible }
                 sync()
-                chip.minHeight=dp(42)
+                chip.minHeight=dp(34)
                 chip.gravity=Gravity.CENTER
                 chip.setOnClickListener{ s.visible=!s.visible; sync(); chart.invalidate() }
                 line.part(chip)
             }
             plot.addView(line)
         }
-        content.addView(plot)
+        content.addView(plot,LinearLayout.LayoutParams(-1,-2,1f))
         val buttons=row().apply { setPadding(0,dp(4),0,dp(4)) }
         lateinit var pause:TextView
         pause=action("Pause"){
@@ -277,16 +280,23 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             buttons.part(record)
         }
         lateinit var focus:TextView
+        val picker=styleAction(chart.windowPicker())
         focus=action("Large"){
             large=!large
             plot.visibility=if(large)View.GONE else View.VISIBLE
             focus.text=if(large)"Chart" else "Large"
-            actual.setAutoSizeTextTypeUniformWithConfiguration(22,if(large)104 else 52,2,android.util.TypedValue.COMPLEX_UNIT_SP)
-            actual.layoutParams=actual.layoutParams.apply{height=dp(if(large)170 else 74)}
+            picker.visibility=plot.visibility
+            readouts.orientation=if(large)LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            for(col in listOf(tipCol,setCol)) {
+                col.layoutParams=if(large)LinearLayout.LayoutParams(-1,-2) else LinearLayout.LayoutParams(0,-2,1f)
+            }
+            actual.setAutoSizeTextTypeUniformWithConfiguration(14,if(large)104 else 33,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+            actual.layoutParams=actual.layoutParams.apply{height=dp(if(large)170 else 46)}
         }
         buttons.part(focus)
+        buttons.part(picker)
         content.addView(buttons)
-        val scroll=ScrollView(a).apply{addView(content)}
+        val scroll=ScrollView(a).apply{isFillViewport=true; addView(content)}
         box.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         change.text="Set °C"
         styleAction(change)
