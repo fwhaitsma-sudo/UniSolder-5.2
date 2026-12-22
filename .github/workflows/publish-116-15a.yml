@@ -1,0 +1,52 @@
+name: Publish verified Android 1.16 and ESP32 1.5a
+on:
+  push:
+    branches: [publish-android-116-esp-15a]
+    paths: ['.github/workflows/publish-116-15a.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TARGET: f871d6d1338fb03eaf49f8803a458acbc7539d7c
+    steps:
+      - name: Fetch and verify the three original build outputs
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/git/ref/heads/stable --jq .object.sha)" = "$TARGET"
+          get_asset() {
+            gh api "repos/$GH_REPO/actions/artifacts/$1/zip" > "$1.zip"
+            unzip -p "$1.zip" "$2" > "$3"
+          }
+          get_asset 17528105600 app-debug.apk UniSolder-1.16.apk
+          get_asset 17481280578 '*.merged.bin' UniSolder-ESP32-bridge-esp-1.5a.bin
+          get_asset 17480637418 UniSolder-OTA.bin UniSolder-OTA.bin
+          echo '82c9c0316d34f18680e18adb41c92872f7c31f5c62c330e738d376c4d986f1e0  UniSolder-1.16.apk' > SHA256-Android.txt
+          echo '8845e22580bec1a2dc167b9caa74b4a1cba6d8ba885cd9c77acb461b332372c3  UniSolder-ESP32-bridge-esp-1.5a.bin' > SHA256-ESP32.txt
+          echo '211f98b00a0f9c6a3b2a85aeb73c8c3c07883cbc7688a457fd5a171398525f2b  UniSolder-OTA.bin' >> SHA256-ESP32.txt
+          sha256sum -c SHA256-Android.txt
+          sha256sum -c SHA256-ESP32.txt
+      - name: Publish stable releases and verify downloaded assets
+        run: |
+          set -euo pipefail
+          if ! gh release view esp-1.5a >/dev/null 2>&1; then
+            gh release create esp-1.5a --target "$TARGET" --latest=false --title "UniSolder ESP32 bridge 1.5a" --notes "Bluetooth Classic and private Wi-Fi for Android 1.16. Use UniSolder-ESP32-bridge-esp-1.5a.bin at 0x0 for first USB installation on the 4 MB ESP32-WROOM-32. Use only UniSolder-OTA.bin for authorized OTA on a compatible two-slot installation. No PIC32 update included. [Installation guide](https://github.com/$GH_REPO/blob/$TARGET/software/esp32/README.md). Original build 50899759900." UniSolder-ESP32-bridge-esp-1.5a.bin UniSolder-OTA.bin SHA256-ESP32.txt
+          fi
+          if ! gh release view android-1.16 >/dev/null 2>&1; then
+            gh release create android-1.16 --target "$TARGET" --latest=false --title "UniSolder Android 1.16" --notes "Private Wi-Fi dashboard, Bluetooth-authorized control, viewer recovery, selectable chart windows and station backups. Use [bridge 1.5a](https://github.com/$GH_REPO/releases/tag/esp-1.5a) for Wi-Fi. Original debug-signed APK from build 51011557166. Earlier variants can remain installed separately. Close other versions before connecting. [Manual](https://github.com/$GH_REPO/blob/$TARGET/MANUAL.md)." UniSolder-1.16.apk SHA256-Android.txt
+          fi
+          mkdir check
+          for tag in android-1.16 esp-1.5a; do
+            gh release view "$tag" --json url,isDraft,isPrerelease,assets --jq '[.url,.isDraft,.isPrerelease,.assets[].name]'
+            test "$(gh api repos/$GH_REPO/commits/$tag --jq .sha)" = "$TARGET"
+            gh release download "$tag" -D check
+          done
+          cd check
+          sha256sum -c ../SHA256-Android.txt
+          sha256sum -c ../SHA256-ESP32.txt
+          cmp SHA256-Android.txt ../SHA256-Android.txt
+          cmp SHA256-ESP32.txt ../SHA256-ESP32.txt
