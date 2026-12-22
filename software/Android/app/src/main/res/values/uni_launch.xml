@@ -1,0 +1,3 @@
+<resources><style name="UniLaunch" parent="@style/AppTheme">
+<item name="android:windowBackground">@drawable/uni_launch</item>
+</style></resources>

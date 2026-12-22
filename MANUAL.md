@@ -1,6 +1,10 @@
 # UniSolder app manual (Android and Windows)
 
-Last updated 2026-11-25. This manual covers the Android app and, at the end, the Windows app of this fork.
+![UniSolder](docs/unisolder.svg)
+
+Last updated 2026-12-22. Android test build 1.19 uses the amber U with a mint pad and chisel tip. The mint pad on the icon is decorative. Check the Live status inside the app for connectivity.
+
+ This manual covers the Android app and, at the end, the Windows app of this fork.
 
 ## What the app is
 

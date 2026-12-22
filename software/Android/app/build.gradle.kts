@@ -8,12 +8,12 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "org.unisolder.android.cloudsessions"
+        applicationId = "org.unisolder.android.cartridge"
         minSdk = 26
         targetSdk = 34
         // the CI passes its run number so every build can be installed over the previous one
         versionCode = (project.findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
-        versionName = "1.18"
+        versionName = "1.19"
     }
 
     packaging {

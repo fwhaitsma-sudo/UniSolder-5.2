@@ -103,6 +103,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.AppTheme)
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         link = DeviceLink(this)
