@@ -169,26 +169,9 @@ class MainActivity : Activity(), DeviceLink.Listener {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
 
-        val statusRow = LinearLayout(this)
-        statusRow.orientation = LinearLayout.HORIZONTAL
-        statusRow.gravity = Gravity.CENTER_VERTICAL
-        statusRow.setPadding(dp(12), dp(8), dp(12), dp(4))
-        val brand = TextView(this).apply {
-            text = android.text.SpannableString("UniSolder").apply {
-                setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#FFB454")),3,9,33)
-            }
-            textSize = 19f
-            setTextColor(Color.WHITE)
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-            setPadding(0,0,dp(8),0)
-        }
-        statusRow.addView(brand)
         statusText = TextView(this)
         statusText.text = "Not connected"
-        statusText.textSize = 12f
-        statusText.gravity = Gravity.CENTER
-        statusText.maxLines = 2
-        statusRow.addView(statusText, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val statusRow = liveHeader(statusText)
         connectButton = Button(this)
         connectButton.text = "Retry"
         connectButton.setOnClickListener { link.retry() }
@@ -417,6 +400,32 @@ class MainActivity : Activity(), DeviceLink.Listener {
     }
 
     private lateinit var btButton: Button
+
+    internal fun liveHeader(statusText:TextView,inset:Int=0):LinearLayout {
+        val statusRow = LinearLayout(this)
+        statusRow.orientation = LinearLayout.HORIZONTAL
+        statusRow.gravity = Gravity.CENTER_VERTICAL
+        statusRow.setPadding(dp(12)-inset, dp(8), dp(12)-inset, dp(4))
+        val brand = TextView(this).apply {
+            text = android.text.SpannableString("UniSolder").apply {
+                setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#FFB454")),3,9,33)
+            }
+            textSize = 19f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(0,0,dp(8),0)
+        }
+        statusRow.addView(brand)
+        statusText.textSize = 12f
+        statusText.gravity = Gravity.CENTER
+        statusText.maxLines = 2
+        statusRow.addView(statusText, LinearLayout.LayoutParams(0, WRAP, 1f))
+        statusRow.isBaselineAligned=false
+        statusText.setPadding(dp(3),dp(5),dp(3),dp(5))
+        return statusRow
+    }
+
+    internal fun statusPanel(live:Boolean) = panel(if(live) "#10312C" else "#191E24",18)
 
     internal fun markRoute(button:Button, live:Boolean) {
         if(button.isSelected==live)return
@@ -1096,7 +1105,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
     override fun onConnection(connected: Boolean, text: String) {
         statusText.text = if (connected) "● Live" else text
         statusText.setTextColor(Color.parseColor(if (connected) "#67D8BD" else "#AAB4C0"))
-        statusText.background = panel(if (connected) "#10312C" else "#191E24",18)
+        statusText.background = statusPanel(connected)
         statusText.setPadding(dp(3),dp(5),dp(3),dp(5))
         connectButton.visibility = if (connected) View.GONE else View.VISIBLE
         updateBtButton()
