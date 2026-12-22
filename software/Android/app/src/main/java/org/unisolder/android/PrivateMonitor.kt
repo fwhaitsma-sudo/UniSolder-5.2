@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.bouncycastle.tls.*
 import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto
 
-internal class PrivateMonitor(private val a: Activity, private val link: DeviceLink,
+internal class PrivateMonitor(private val a: MainActivity, private val link: DeviceLink,
     private val tools: ToolsPage? = null,
     private val controls: ControlPage? = null,
     private val viewer: Boolean = false,
@@ -39,6 +39,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
     @Volatile private var requestedAt = 0L
     private val state = TextView(a)
     private val chart = ChartView(a, true)
+    private val wifiRoute=Button(a)
     private val change = Button(a)
     private var last = 0L
 
@@ -79,6 +80,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
     }
     private fun offline(reason:String) {
         last=0L
+        a.markRoute(wifiRoute,false)
         lockControls()
         status.text="Offline"
         status.setTextColor(amber)
@@ -129,6 +131,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
             diag.optInt(2).toShort().toInt()/10f,diag.optInt(5)-2048f
         ) else aux?.second
         if(SystemClock.elapsedRealtime()-now>=1200){ offline("Waiting for fresh data…"); return }
+        a.markRoute(wifiRoute,true)
         last=now
 
         change.isEnabled=!absent && !paused && set>0 && mayControl()
@@ -201,6 +204,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
             setOnClickListener { dialog.dismiss() }
         },dp(48),dp(48))
         box.addView(head)
+        box.addView(a.connectionBar(wifiRoute) { dialog.dismiss() })
         state.setTextColor(amber)
         state.textSize=14f
         state.setPadding(0,dp(6),0,dp(6))
@@ -240,7 +244,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         chart.background=dashboardPanel()
         chart.setPadding(0,0,0,0)
         val heights=a.resources.displayMetrics
-        plot.addView(chart,-1,maxOf(dp(245),heights.heightPixels-dp(568)))
+        plot.addView(chart,-1,maxOf(dp(245),heights.heightPixels-dp(624)))
         for(group in chart.series.chunked(3)){
             val line=row()
             for(s in group) {
@@ -351,6 +355,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
         lockLabel.minHeight=dp(42)
         box.addView(nav)
         box.addView(lockLabel)
+        wifiRoute.setOnClickListener { leave(); scroll.smoothScrollTo(0,0) }
         showAccess={enabled->
             if(!enabled)leave()
             recordingButton?.visibility=if(enabled || tools?.recorder?.recording==true)View.VISIBLE else View.GONE
@@ -468,6 +473,7 @@ internal class PrivateMonitor(private val a: Activity, private val link: DeviceL
                     lockControls()
                     seq=-1L
                     last=0L
+                    a.markRoute(wifiRoute,false)
                     status.text=if(watching)"Connecting…" else "Authorizing…"
                 }
             }
