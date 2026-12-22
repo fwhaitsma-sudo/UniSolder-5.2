@@ -195,26 +195,30 @@ class MainActivity : Activity(), DeviceLink.Listener {
         connectButton = Button(this)
         connectButton.text = "Retry"
         connectButton.setOnClickListener { link.retry() }
-        val routes = LinearLayout(this).apply { setPadding(dp(6),0,dp(6),0) }
-        routes.addView(connectButton,LinearLayout.LayoutParams(0,WRAP,1f))
+        val routes = LinearLayout(this).apply { tag="routes"; setPadding(dp(8),0,dp(8),0) }
+        fun strip(row:LinearLayout) = android.widget.HorizontalScrollView(this).apply {
+            isFillViewport=true
+            addView(row, FrameLayout.LayoutParams(WRAP,WRAP))
+        }
+        routes.addView(connectButton,LinearLayout.LayoutParams(WRAP,dp(48),1f))
         btButton = Button(this)
         btButton.setOnClickListener {
             // with the cable connected the button only shows the connection type
             if (!(link.connected && !link.viaBluetooth)) chooseBluetooth()
         }
         updateBtButton()
-        routes.addView(btButton,LinearLayout.LayoutParams(0,WRAP,1f))
+        routes.addView(btButton,LinearLayout.LayoutParams(WRAP,dp(48),1f))
         routes.addView(Button(this).apply {
             text="Wi-Fi"
             setTextColor(Color.parseColor("#67D8BD"))
             setOnClickListener { quickWifi() }
-        },LinearLayout.LayoutParams(0,WRAP,1f))
+        },LinearLayout.LayoutParams(WRAP,dp(48),1f))
         routes.addView(Button(this).apply {
             text="Setup"
             setOnClickListener { quickWifi(true) }
-        },LinearLayout.LayoutParams(0,WRAP,1f))
+        },LinearLayout.LayoutParams(WRAP,dp(48),1f))
         root.addView(statusRow)
-        root.addView(routes)
+        root.addView(strip(routes))
 
         val content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
@@ -250,7 +254,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
             tlp.setMargins(dp(2), dp(2), dp(2), dp(2))
             tabBar.addView(b, tlp)
         }
-        root.addView(tabBar)
+        root.addView(strip(tabBar))
 
         val frame = FrameLayout(this)
         frame.addView(root, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -308,14 +312,18 @@ class MainActivity : Activity(), DeviceLink.Listener {
         page.addView(metrics)
 
         readout.text = "No data"
-        readout.setPadding(dp(4), dp(4), dp(4), dp(4))
+        for (value in listOf(readout,setValue)) {
+            value.layoutParams=LinearLayout.LayoutParams(MATCH,dp(if(compact) 32 else 46))
+            value.gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            value.maxLines=1
+        }
 
 
         // heater power: 100% is the heater on all the time
         val powerRow = LinearLayout(this)
         powerRow.orientation = LinearLayout.HORIZONTAL
         powerRow.gravity = Gravity.CENTER_VERTICAL
-        powerRow.setPadding(dp(4), 0, dp(4), dp(4))
+        powerRow.setPadding(0, 0, 0, dp(4))
         val powerLabel = TextView(this)
         powerLabel.text = "Heater duty"
         powerLabel.setTextColor(Color.parseColor("#AAB4C0"))
@@ -342,7 +350,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
         page.addView(chart, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin=dp(8) })
 
         val grid = GridLayout(this)
-        grid.columnCount = 5
+        grid.columnCount = if(compact) 5 else 3
         for (s in chart.series) {
             val chip = TextView(this)
             chip.text = "● " + s.name
@@ -350,17 +358,17 @@ class MainActivity : Activity(), DeviceLink.Listener {
             chip.textSize = 13f
             chip.setPadding(dp(5), dp(8), dp(5), dp(8))
             chip.maxLines = 1
-            chip.alpha = if (s.visible) 1f else 0.3f
+            chip.alpha = if (s.visible) 1f else 0.66f
             chip.setOnClickListener {
                 s.visible = !s.visible
-                chip.alpha = if (s.visible) 1f else 0.3f
+                chip.alpha = if (s.visible) 1f else 0.66f
                 chart.invalidate()
             }
-            grid.addView(chip)
+            grid.addView(chip, GridLayout.LayoutParams().apply { columnSpec=GridLayout.spec(GridLayout.UNDEFINED,1f) })
         }
-        page.addView(android.widget.HorizontalScrollView(this).apply { addView(grid) })
+        page.addView(android.widget.HorizontalScrollView(this).apply { isFillViewport=true; addView(grid) })
 
-        val buttons = LinearLayout(this)
+        val buttons = LinearLayout(this).apply { tag="actions" }
         buttons.orientation = LinearLayout.HORIZONTAL
         pauseButton = Button(this)
         pauseButton.text = "Pause"
@@ -376,7 +384,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
         val dashButton = Button(this)
         dashButton.text = "Dashboard"
         dashButton.setOnClickListener { openDashboard() }
-        buttons.addView(dashButton, LinearLayout.LayoutParams(0, WRAP, 1f))
+        buttons.addView(dashButton, LinearLayout.LayoutParams(0, WRAP, 1.3f))
         page.addView(buttons)
         return page
     }
@@ -573,24 +581,31 @@ class MainActivity : Activity(), DeviceLink.Listener {
 
     /** Makes the buttons a little smaller and gives each a gap, so neighbouring buttons do not run into each other. */
     private fun spaceButtons(v: View) {
+        if (v is LinearLayout && v.orientation == LinearLayout.HORIZONTAL) v.isBaselineAligned=false
         if (v is Button) {
+            val group=(v.parent as? View)?.tag
+            val route=group=="routes"
+            val compact=route || group=="actions" || v.tag=="tab"
+            v.gravity=Gravity.CENTER
             val lp = v.layoutParams
             if (lp is ViewGroup.MarginLayoutParams) {
-                // every button gets at least this much space on each side (the tab buttons have 2 dp each side)
-                val none = lp.leftMargin == 0 && lp.rightMargin == 0 && lp.topMargin == 0 && lp.bottomMargin == 0
-                val m = dp(if (none) 6 else 4)
+                val m = dp(if(v.tag=="tab") 2 else 4)
                 lp.setMargins(maxOf(lp.leftMargin, m), maxOf(lp.topMargin, m), maxOf(lp.rightMargin, m), maxOf(lp.bottomMargin, m))
                 v.layoutParams = lp
             }
             v.textSize = minOf(v.textSize / resources.displayMetrics.scaledDensity, 14f)
             if (v.tag != "multiline") {
-                v.minHeight = dp(40)
-                v.minimumHeight = dp(40)
+                v.minHeight = dp(44)
+                v.minimumHeight = dp(44)
             }
             v.minWidth = 0
             v.minimumWidth = 0
-            if (v.tag == "tab") v.setPadding(dp(2), dp(4), dp(2), dp(4)) else v.setPadding(dp(8), dp(4), dp(8), dp(4))
-            if (v.tag != "multiline" && v.text.length <= 12) v.maxLines = 1
+            val inset=dp(if(compact) 5 else 8)
+            v.setPadding(inset,dp(4),inset,dp(4))
+            if(compact) {
+                v.maxLines=1
+                if(group=="actions") v.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+            }
         }
         if (v is ViewGroup) for (i in 0 until v.childCount) spaceButtons(v.getChildAt(i))
     }
@@ -754,7 +769,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
     private fun wifiSetupDialog() {
         val box = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(48, 16, 48, 16)
+            setPadding(dp(18), dp(6), dp(18), dp(6))
         }
         val state = android.widget.TextView(this)
         val ssid = android.widget.EditText(this).apply { hint = "2.4 GHz SSID"; setSingleLine() }
