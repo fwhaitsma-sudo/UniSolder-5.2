@@ -216,11 +216,9 @@ internal class PrivateMonitor(private val a: MainActivity, private val link: Dev
             val line=row()
             for(s in group) {
                 val chip=label("● "+s.name,13,s.color)
-                fun sync(){ chip.alpha=if(s.visible)1f else 0.66f; chip.isSelected=s.visible }
-                sync()
+                chart.bindTrace(chip, s)
                 chip.minHeight=dp(34)
                 chip.gravity=Gravity.CENTER
-                chip.setOnClickListener{ s.visible=!s.visible; sync(); chart.invalidate() }
                 line.part(chip)
             }
             plot.addView(line)

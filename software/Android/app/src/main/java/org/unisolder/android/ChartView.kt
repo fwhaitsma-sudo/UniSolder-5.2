@@ -47,8 +47,17 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
         }
     }
     private val stamps = LongArray(capacity)
-    inner class Series(val name: String, val color: Int, var visible: Boolean, val rightAxis: Boolean = false) {
+    inner class Series(val name: String, val color: Int, val defaultVisible: Boolean, val rightAxis: Boolean = false) {
+        val prefKey = "trace_visible_" + name
+        var visible = prefs.getBoolean(prefKey, defaultVisible)
+        var label: android.widget.TextView? = null
         val data = FloatArray(capacity)
+
+        fun refreshLabel() {
+            label?.alpha = if (visible) 1f else 0.30f
+            label?.isSelected = visible
+            label?.contentDescription = name + if (visible) ", shown" else ", hidden"
+        }
     }
 
     val series = listOf(
@@ -66,6 +75,38 @@ class ChartView(ctx: Context, private val timed: Boolean = false) : View(ctx) {
         Series("Wave sh.", Color.rgb(255, 171, 64), false),
         Series("Flag", Color.rgb(128, 222, 234), false)
     )
+
+    fun bindTrace(chip: android.widget.TextView, trace: Series) {
+        trace.label = chip
+        trace.refreshLabel()
+        chip.setOnClickListener {
+            val next = !prefs.getBoolean(trace.prefKey, trace.defaultVisible)
+            prefs.edit().putBoolean(trace.prefKey, next).apply()
+        }
+    }
+
+    private fun syncTraces() {
+        for (trace in series) {
+            trace.visible = prefs.getBoolean(trace.prefKey, trace.defaultVisible)
+            trace.refreshLabel()
+        }
+        invalidate()
+    }
+
+    private val traceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
+        if (changed == null || changed.startsWith("trace_visible_")) syncTraces()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        prefs.registerOnSharedPreferenceChangeListener(traceListener)
+        syncTraces()
+    }
+
+    override fun onDetachedFromWindow() {
+        prefs.unregisterOnSharedPreferenceChangeListener(traceListener)
+        super.onDetachedFromWindow()
+    }
 
     /** Text in the middle of the chart, for example while no tip is in the iron; null = none. */
     var notice: String? = null

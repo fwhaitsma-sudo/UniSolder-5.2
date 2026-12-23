@@ -2,7 +2,7 @@
 
 ![UniSolder](docs/unisolder.svg)
 
-Updated 2026-12-22 for Android 1.21 and ESP32 bridge 1.5a. The Windows section describes the separate desktop application.
+Updated 2026-12-22 for Android 1.22 and ESP32 bridge 1.5a. The Windows section describes the separate desktop application.
 
 ## What the app is
 
@@ -20,9 +20,9 @@ The Android app supports USB, Bluetooth Classic and a private Wi-Fi dashboard. T
 
 ## Installing
 
-1. Check the version in the [Releases](https://github.com/fwhaitsma-sudo/UniSolder-5.2/releases) notes. Use Android **1.21** with bridge **1.5a** for the features below. Source updates on `stable` can precede downloadable builds.
+1. Check the version in the [Releases](https://github.com/fwhaitsma-sudo/UniSolder-5.2/releases) notes. Use Android **1.22** with bridge **1.5a** for the features below. Source updates on `stable` can precede downloadable builds.
 2. Open the file on the phone and allow installing from that source when Android asks.
-3. Export settings and recordings before switching builds. Version 1.21 uses the package `org.unisolder.android.c210tip` and can install alongside earlier variants. Close the other app first. An in-place update requires a matching Android signing certificate. A new installation needs its own permissions, Bluetooth selection, viewer pairing and backup destination.
+3. Export settings and recordings before switching builds. Version 1.22 uses the package `org.unisolder.android.sharedtraces` and can install alongside earlier variants. Close the other app first. An in-place update requires a matching Android signing certificate. A new installation needs its own permissions, Bluetooth selection, viewer pairing and backup destination.
 
 Choose files and backup destinations in the Android file picker. Grant Bluetooth permission when prompted. Wi-Fi monitoring also uses local network access.
 
@@ -87,7 +87,7 @@ In **Control → Cloud & local backups**, use **Set up auto backup** to choose a
 
 - **Readout**: set and actual temperature in °C. The actual temperature has 2 °C resolution.
 - **Heater bar**: heater power in percent; 100% means the heater is on all the time.
-- **Chart**: select **10 s**, **60 s** (default) or **5 min** under the graph. The app remembers the window separately for local and Wi-Fi views. Switching the window preserves available session history. Tap a series name under the chart to show or hide it: Set, Temp, Power, PID input (the temperature the PID loop reacts to, off by default; useful when tuning), Filtered, ADC Δ, Ω (the heater resistance, on its own axis on the right in ohm; readings of 50 Ω and more are ignored), Wave sh. and Flag.
+- **Chart**: select **10 s**, **60 s** (default) or **5 min** under the graph. The app remembers the window separately for local and Wi-Fi views. Switching the window preserves available session history. The app saves trace selection across restarts and shares it between Bluetooth, USB and Wi-Fi. Dimmed labels indicate hidden traces. Tap a series name under the chart to show or hide it: Set, Temp, Power, PID input (the temperature the PID loop reacts to, off by default; useful when tuning), Filtered, ADC Δ, Ω (the heater resistance, on its own axis on the right in ohm; readings of 50 Ω and more are ignored), Wave sh. and Flag.
 - **Tip change**: the station sends no flag when the tip is out, and the sensor then reads nonsense. The app notices a jump of more than 40 °C or a reading outside 1–480 °C, shows "No tip" and leaves a gap in the traces instead of spikes. It continues 8 calm samples after the new tip is in. Nothing is recorded or checked (tip health, overheat alert) while the tip is out.
 - **Pause** freezes the chart and readout (recording and alerts keep running).
 - **Record** starts or stops a recording (see the Tools tab).

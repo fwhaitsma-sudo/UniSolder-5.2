@@ -2,13 +2,13 @@ name: Build Android app
 on:
   workflow_dispatch:
   push:
-    branches: [android-app, remote-control, stable]   # test branch: every push builds the APK
+    branches: [android-app, remote-control, stable, trace-selection-122]   # test branch: every push builds the APK
     paths:
       - 'software/Android/**'
       - '.github/workflows/build-android.yaml'
 
 permissions:
-  contents: write   # to publish the release
+  contents: read
 
 jobs:
   build:
@@ -42,26 +42,3 @@ jobs:
           name: UniSolder-android
           path: software/Android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-      # Every build is published as a GitHub Release with the APK, so it can be downloaded on the phone.
-      # Builds of other branches than the default one are marked as pre-release.
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          apk=$(ls software/Android/app/build/outputs/apk/debug/*.apk | head -n 1)
-          tag="android-$(date -u +%Y%m%d-%H%M)-$(echo $GITHUB_SHA | cut -c1-7)"
-          cp "$apk" "UniSolder-android-$tag.apk"
-          pre=""
-          if [ "$GITHUB_REF_NAME" != "${{ github.event.repository.default_branch }}" ]; then pre="--prerelease"; fi
-          if [ "$GITHUB_REF_NAME" = "stable" ] && [ "${{ github.event_name }}" = "push" ]; then
-            version=$(awk -F'"' '/versionName = "/ {print $2; exit}' software/Android/app/build.gradle.kts)
-            test -n "$version"
-            cp "$apk" "UniSolder-$version.apk"
-            gh release create "android-v$version" "UniSolder-$version.apk" --latest=false --target "$GITHUB_SHA" \
-              --title "UniSolder Android $version" --notes "Android app only. Debug-signed APK. Export your data before switching apps. Pair your Wi-Fi viewer again and select backup destinations in the new installation. See MANUAL.md on stable."
-            exit 0
-          fi
-          gh release create "$tag" "UniSolder-android-$tag.apk" $pre \
-            --title "Android app $tag" \
-            --notes "Android app built from commit $GITHUB_SHA on ${GITHUB_REF_NAME}. Install the .apk on a phone with USB host (OTG) support; allow installing from unknown sources." \
-            --target "$GITHUB_SHA"

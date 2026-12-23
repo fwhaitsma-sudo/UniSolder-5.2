@@ -357,12 +357,7 @@ class MainActivity : Activity(), DeviceLink.Listener {
             chip.textSize = 13f
             chip.setPadding(dp(5), dp(8), dp(5), dp(8))
             chip.maxLines = 1
-            chip.alpha = if (s.visible) 1f else 0.66f
-            chip.setOnClickListener {
-                s.visible = !s.visible
-                chip.alpha = if (s.visible) 1f else 0.66f
-                chart.invalidate()
-            }
+            chart.bindTrace(chip, s)
             grid.addView(chip, GridLayout.LayoutParams().apply { columnSpec=GridLayout.spec(GridLayout.UNDEFINED,1f) })
         }
         page.addView(android.widget.HorizontalScrollView(this).apply { isFillViewport=true; addView(grid) })
