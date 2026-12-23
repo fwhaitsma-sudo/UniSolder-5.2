@@ -40,6 +40,8 @@ namespace SSComm
         private volatile bool thExit;
         private volatile bool alive;
         private long lastRx, otaUntil;
+        private volatile bool awaitingPin;
+        private string candidate="";
         private readonly object requestLock=new object();
         private readonly System.Collections.Concurrent.BlockingCollection<byte[]> replies=new(96);
         public System.Collections.Generic.List<byte[]> Bridge(string command)
@@ -49,6 +51,7 @@ namespace SSComm
                 bool scan=command=="WIFI:SCAN";
                 lock(writeLock){
                     if(!Connected || command.Contains('\n') || command.Contains('\r'))throw new InvalidOperationException("Connect Bluetooth first.");
+                    awaitingPin=command.StartsWith("SETPIN:");
                     port.Write("#"+command+"\n");
                 }
                 var answer=new System.Collections.Generic.List<byte[]>();
@@ -220,7 +223,18 @@ namespace SSComm
                     bool got = false;
                     while (true)
                     {
-                        while (i < n && acc[i] != Start) i++;
+                        while (i < n && acc[i] != Start){
+                            byte value=acc[i++];
+                            if(!awaitingPin){candidate="";continue;}
+                            if(value==10){
+                                if(candidate=="OK"||candidate=="NO"){
+                                    awaitingPin=false;
+                                    var reply=new byte[64]; reply[3]=(byte)(candidate=="OK"?0:4);
+                                    replies.TryAdd(reply);
+                                }
+                                candidate="";
+                            }else if(value!=13)candidate=candidate.Length>3?"":candidate+(char)value;
+                        }
                         if (n - i < Frame) break;
                         if (Crc(acc, i + 1) == acc[i + 65])
                         {

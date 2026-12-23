@@ -60,6 +60,5 @@
   <PropertyGroup Condition="Exists('Windows.ico')"><ApplicationIcon>Windows.ico</ApplicationIcon></PropertyGroup>
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2"/>
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0"/>
   </ItemGroup>
 </Project>

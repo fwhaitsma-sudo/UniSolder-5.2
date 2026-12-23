@@ -34,6 +34,17 @@ partial class Form1 {
                     }
                     if(!bt.Connected || lUniSolder.Transport!=bt)throw new Exception("Select the paired COM port in More. Disconnect USB first.");
                     string command="WIFI:"+cmd;
+                    if(cmd=="PIN"){
+                        using var prompt=new Form{Text="Change bridge PIN · revokes viewer",ClientSize=new Size(395,155),StartPosition=FormStartPosition.CenterParent,BackColor=Theme.Bg};
+                        var first=new TextBox{UseSystemPasswordChar=true,MaxLength=8,Width=340,Left=18,Top=15,PlaceholderText="New 8-digit PIN"};
+                        var again=new TextBox{UseSystemPasswordChar=true,MaxLength=8,Width=340,Left=18,Top=50,PlaceholderText="Confirm PIN"};
+                        var apply=new ThemedButton{Left=18,Top=85,DialogResult=DialogResult.OK};
+                        Theme.Style(apply,"Change PIN and revoke viewer",340);
+                        prompt.Controls.AddRange(new Control[]{first,again,apply});
+                        if(prompt.ShowDialog(dlg)!=DialogResult.OK)return;
+                        if(first.Text!=again.Text||first.Text.Length!=8||!first.Text.All(char.IsAsciiDigit))throw new Exception("Enter the same eight digits twice.");
+                        command="SETPIN:"+first.Text;
+                    }
                     if(cmd=="PAIR"){
                         if(bt.Pin.Length!=8)throw new Exception("Pairing requires an eight-digit bridge PIN.");
                         if(MessageBox.Show(dlg,"Replace the existing viewer? Your phone will lose Wi-Fi access until paired again.","Pair this PC",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
@@ -64,8 +75,15 @@ partial class Form1 {
                     }
                     var p=packets[0];
                     if(p[3]==4)throw new Exception("Bridge rejected the request.");
+                    if(cmd=="PIN"){
+                        AppPrefs.PutBool("viewerReady",false);AppPrefs.PutString("viewerKey","");
+                        moreTab.NewPin(command.Substring(7));status.Text="PIN changed. Reconnect and pair again.";return;
+                    }
                     string address=new IPAddress(p[4..8]).ToString();
-                    if(p[3]==3)ip.Text=address;
+                    if(p[3]==3){
+                        ip.Text=address;
+                        if(AppPrefs.GetString("viewerPort","")==bt.PortName)AppPrefs.PutString("viewerIp",address);
+                    }
                     status.Text=Encoding.ASCII.GetString(p,8,22).TrimEnd((char)0)+" · "+(p[3] switch{3=>address,2=>"Connecting",1=>"Wi-Fi off",_=>"No network"});
                     if(cmd=="PAIR"){
                         if(p[3]!=3||p[30]!=86||!p[32..].Any(x=>x!=0))throw new Exception("No viewer key received.");
@@ -86,7 +104,7 @@ partial class Form1 {
         Button("Scan networks","SCAN");Button("Save network","SET");Button("Status","STATUS");
         Button("Enable Wi-Fi","ON");Button("Disable Wi-Fi","OFF");Button("Forget network","FORGET");
         Button("Pair this PC","PAIR");Button("Revoke viewer","VIEWOFF");Button("Save address","IP");
-        Button("Authorize ESP32 update","OTA",245);
+        Button("Authorize ESP32 update","OTA",245);Button("Change PIN","PIN");
         col.Controls.Add(Theme.Body("Bluetooth COM port and PIN · More"));
         dlg.ShowDialog(this);
     }

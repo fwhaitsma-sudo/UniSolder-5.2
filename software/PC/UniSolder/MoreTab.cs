@@ -107,6 +107,9 @@ namespace UniSolder
             status.Text = text;
         }
 
+        internal void NewPin(string value){
+            pin.Text=value;AppPrefs.PutString(KeyPin,value);BluetoothSaved?.Invoke();
+        }
         private void Save()
         {
             var item = ports.SelectedItem as PortItem;

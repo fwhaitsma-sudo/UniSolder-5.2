@@ -1,4 +1,6 @@
 using System;
+using System.Security.Cryptography;
+using System.Text;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -14,7 +16,7 @@ namespace UniSolder
         private static Dictionary<string, string> values;
 
         public static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "UniSolder");
-        private static string FilePath => Path.Combine(Dir, "settings.txt");
+        private static string FilePath => Path.Combine(Dir, "windows122.txt");
 
         private static void Load()
         {
@@ -26,7 +28,7 @@ namespace UniSolder
                 foreach (var line in File.ReadAllLines(FilePath))
                 {
                     int i = line.IndexOf('=');
-                    if (i > 0) values[line.Substring(0, i)] = line.Substring(i + 1);
+                    if(i>0)values[line.Substring(0,i)]=line.Substring(i+1);
                 }
             }
             catch (Exception e)
@@ -66,12 +68,19 @@ namespace UniSolder
         public static string GetString(string key, string def)
         {
             Load();
-            return values.TryGetValue(key, out var v) ? v : def;
+            if(!values.TryGetValue(key,out var v))return def;
+            if(key=="bt_pin"){
+                if(!v.StartsWith("dpapi:")){PutString(key,v);return v;}
+                try{return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(v.Substring(6)),null,DataProtectionScope.CurrentUser));}
+                catch{return "";}
+            }
+            return v;
         }
 
         public static void PutString(string key, string v)
         {
             Load();
+            if(key=="bt_pin")v="dpapi:"+Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(v),null,DataProtectionScope.CurrentUser));
             values[key] = (v ?? "").Replace("\r", "").Replace("\n", "");
             Save();
         }

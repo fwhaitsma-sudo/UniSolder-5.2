@@ -14,10 +14,10 @@ partial class Form1{
         var a=Cloud.Archive("latest",Enumerable.Range(0,12).Select(i=>i.ToString()).ToArray());
         if(Cloud.Read(a).Length!=10||Cloud.Read(a)[0]!="latest")throw new Exception("archive");
         try{Cloud.Read(a+"x");throw new Exception("archive integrity");}catch(InvalidDataException){}
-        Size=new Size(1100,780);Show();Application.DoEvents();
-        if(liveChart.Items.Count!=9||liveChart.Height<120||liveChart.Width<400)throw new Exception("chart layout");
+        StartPosition=FormStartPosition.Manual;Location=new Point(0,0);Size=new Size(1100,780);Show();Application.DoEvents();
+        if(liveChart.Items.Count!=9||liveChart.Height<120||liveChart.Width<400)throw new Exception("chart layout "+liveChart.Bounds);
         Present(x);Application.DoEvents();
-        using var bitmap=new Bitmap(Width,Height);DrawToBitmap(bitmap,new Rectangle(0,0,Width,Height));
+        using var bitmap=new Bitmap(Width,Height);using(var graphics=Graphics.FromImage(bitmap))graphics.CopyFromScreen(Left,Top,0,0,Size);
         bitmap.Save("smoke.png",System.Drawing.Imaging.ImageFormat.Png);
         Close();
     }

@@ -45,7 +45,8 @@ jobs:
       run: |
         $env:UNISOLDER_CI_TEST = "1"
         $p = Start-Process software/PC/publish/UniSolder.exe -Wait -PassThru
-        if ($p.ExitCode -ne 0) { throw "Smoke tests failed" }
+        if (Test-Path error.txt) { Get-Content error.txt }
+        if ($p.ExitCode -ne 0) { throw "Smoke tests failed $($p.ExitCode)" }
         if (!(Test-Path smoke.png)) { throw "Missing UI verification" }
     - uses: actions/upload-artifact@v4
       with:
