@@ -39,7 +39,32 @@ namespace SSComm
         private Thread rxThread;
         private volatile bool thExit;
         private volatile bool alive;
-        private long lastRx;
+        private long lastRx, otaUntil;
+        private readonly object requestLock=new object();
+        private readonly System.Collections.Concurrent.BlockingCollection<byte[]> replies=new(96);
+        public System.Collections.Generic.List<byte[]> Bridge(string command)
+        {
+            lock(requestLock){
+                while(replies.TryTake(out _)){}
+                bool scan=command=="WIFI:SCAN";
+                lock(writeLock){
+                    if(!Connected || command.Contains('\n') || command.Contains('\r'))throw new InvalidOperationException("Connect Bluetooth first.");
+                    port.Write("#"+command+"\n");
+                }
+                var answer=new System.Collections.Generic.List<byte[]>();
+                long until=Environment.TickCount64+(scan?20000:8000);
+                while(Environment.TickCount64<until && replies.TryTake(out var p,(int)Math.Max(0,until-Environment.TickCount64))){
+                    if((p[2]==83)!=scan)continue;
+                    if(scan && p[3]==2)return answer;
+                    answer.Add(p);
+                    if(!scan){
+                        if(command.StartsWith("WIFI:OTA:") && p[31]==1)Interlocked.Exchange(ref otaUntil,Environment.TickCount64+180000);
+                        return answer;
+                    }
+                }
+                throw new TimeoutException("Bridge timeout. Check Bluetooth and bridge firmware.");
+            }
+        }
         private readonly object writeLock = new object();
         private int lBytesSent, lBytesReceived;
 
@@ -50,7 +75,7 @@ namespace SSComm
 
         public bool Connected
         {
-            get { return alive && port != null && Environment.TickCount64 - Interlocked.Read(ref lastRx) < SilenceMs; }
+            get { return alive && port != null && (Environment.TickCount64 - Interlocked.Read(ref lastRx) < SilenceMs || Environment.TickCount64 < Interlocked.Read(ref otaUntil)); }
         }
 
         public int BytesSent() { return lBytesSent; }
@@ -104,7 +129,7 @@ namespace SSComm
 
             lock (writeLock)
             {
-                port = sp;
+                port = sp; Interlocked.Exchange(ref otaUntil,0);
             }
             RXReadPos = 0;
             RXWritePos = 0;
@@ -199,6 +224,10 @@ namespace SSComm
                         if (n - i < Frame) break;
                         if (Crc(acc, i + 1) == acc[i + 65])
                         {
+                            if(acc[i+1]==254 && acc[i+2]==87 && (acc[i+3]==70 || acc[i+3]==83)){
+                                var packet=new byte[64]; Array.Copy(acc,i+1,packet,0,64);
+                                replies.TryAdd(packet); i+=Frame; continue;
+                            }
                             Push(acc, i + 1);
                             i += Frame;
                             got = true;

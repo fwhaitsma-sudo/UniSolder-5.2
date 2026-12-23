@@ -13,6 +13,7 @@ namespace UniSolder
         public float Avg;           // filtered temperature
         public float Duty;          // PID duty (0-512)
         public bool HeaterOn;
+        public bool HasReached=true;
         public bool Reached;
         public float Resistance;    // heater resistance in ohms (0 = not measured)
         public float PidInput;      // temperature the PID loop reacts to: smoothed temperature plus the derivative term

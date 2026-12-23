@@ -14,7 +14,9 @@ namespace UniSolder
     /// </summary>
     class LiveChart : Control
     {
-        public const int Capacity = 500;
+        public const int Capacity = 32768;
+        internal int Seconds=60;
+        private readonly double[] times=new double[Capacity];
         private const float MinOhm = 0.05f;
         /// <summary>A heater has a few ohm: readings of this and more (open heater, 1000 ohm and more) are not valid.</summary>
         public const float MaxOhm = 50f;
@@ -33,16 +35,16 @@ namespace UniSolder
             {
                 Name = name;
                 Color = color;
-                Visible = visible;
+                Visible = AppPrefs.GetBool("trace_"+name,visible);
                 RightAxis = rightAxis;
             }
         }
 
         public readonly List<Series> Items = new List<Series>
         {
-            new Series("Set", Color.FromArgb(255, 82, 82), true),
-            new Series("Temp", Color.FromArgb(105, 240, 174), true),
-            new Series("Power", Color.FromArgb(255, 202, 40), true),
+            new Series("Set", Color.FromArgb(130, 199, 255), true),
+            new Series("Temp", Color.FromArgb(255, 180, 84), true),
+            new Series("Power", Color.FromArgb(103, 216, 189), true),
             // the temperature the PID loop reacts to (smoothed temperature plus the derivative term); off until switched on
             new Series("PID input", Color.FromArgb(64, 196, 255), false),
             // diagnostics (off by default): temperature after the averaging filter, change of the raw ADC reading around 250
@@ -78,7 +80,7 @@ namespace UniSolder
         public LiveChart()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = Theme.Bg;
+            BackColor = Theme.Card;
             MinimumSize = new Size(200, 160);
         }
 
@@ -133,7 +135,7 @@ namespace UniSolder
                     double s = queue.Count > 4 ? step * 0.5 : step;       // catch up when many wait
                     if (lastAdd > 0 && now < nextTs) break;
                     if (now - nextTs > 2 * step) nextTs = now;            // after a pause: start again from now
-                    Commit(queue.Dequeue());
+                    times[head]=nextTs; Commit(queue.Dequeue());
                     interval = step;
                     lastAdd = nextTs;
                     nextTs += s;
@@ -206,6 +208,7 @@ namespace UniSolder
         public void Clear()
         {
             ClearQueue();
+            lastAdd=nextTs=arrivalRate=0;
             count = 0;
             head = 0;
             Invalidate();
@@ -253,6 +256,7 @@ namespace UniSolder
                 if (c.Key.Contains(e.Location))
                 {
                     c.Value.Visible = !c.Value.Visible;
+                    AppPrefs.PutBool("trace_"+c.Value.Name,c.Value.Visible);
                     Invalidate();
                     return;
                 }
@@ -311,7 +315,7 @@ namespace UniSolder
                 float left = 36f * k;
                 float right = Width - (ohm.Visible ? 44f : 6f) * k;
                 float top = 6f * k;
-                float bottom = legendTop - 6f * k;
+                float bottom = legendTop - 23f * k;
                 float w2 = right - left, h = bottom - top;
                 if (w2 <= 10f || h <= 10f) return;
 
@@ -349,7 +353,11 @@ namespace UniSolder
                 // slide: a new sample shifts the whole trace one step to the left at once; this puts it back and lets it glide left over one step
                 double since = clock.Elapsed.TotalSeconds - lastAdd;
                 float frac = lastAdd <= 0 ? 1f : (float)Math.Max(0.0, Math.Min(1.0, since / interval));
-                float slide = (1f - frac) * w2 / (Capacity - 1f);
+                double edge=lastAdd-(1-frac)*interval;
+                using(var ink=new SolidBrush(Theme.Muted))
+                    for(int t=0;t<=5;t++)g.DrawString((Seconds*(t-5)/5)+" s",small,ink,left+t*w2/5-15*k,bottom+3*k);
+                int start=0;
+                while(start<count && times[(oldest+start)%Capacity]<edge-Seconds)start++;
                 var run = new List<PointF>();
                 foreach (var s in Items)
                 {
@@ -357,10 +365,12 @@ namespace UniSolder
                     run.Clear();
                     using (var pen = new Pen(s.Color, 2f * k) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
-                        for (int i = 0; i < count; i++)
+                        for (int i = start; i < count; i++)
                         {
                             float raw = s.Data[(oldest + i) % Capacity];
-                            float px = left + slide + (Capacity - count + i) / (Capacity - 1f) * w2;
+                            float px=left+w2*(1f+(float)(times[(oldest+i)%Capacity]-edge)/Seconds);
+                            if(px>right)break;
+                            if(i>start && times[(oldest+i)%Capacity]-times[(oldest+i-1)%Capacity]>1.5) Flush(g,pen,run);
                             float py;
                             bool ok = !float.IsNaN(raw);          // no valid reading (tip removed): gap in the trace
                             if (ok && s.RightAxis)

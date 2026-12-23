@@ -13,7 +13,7 @@ on:
       - '.github/workflows/build-windows-dotnet10.yaml'
 
 permissions:
-  contents: write   # to publish the release
+  contents: read
 
 jobs:
   build:
@@ -24,6 +24,10 @@ jobs:
       uses: actions/setup-dotnet@v4
       with:
         dotnet-version: 10.0.x
+    - name: Materialize application icon
+      shell: pwsh
+      run: |
+        [IO.File]::WriteAllBytes("software/PC/UniSolder/Windows.ico",[Convert]::FromBase64String((Get-Content software/PC/UniSolder/Windows.ico.txt -Raw)))
     # Restore NuGet packages and publish a self-contained single-file exe
     # (runs on Windows x64 without installing the .NET runtime)
     - name: Publish with dotnet
@@ -42,18 +46,3 @@ jobs:
         name: Unisolder-WindowsApp-net10
         path: software/PC/publish
         if-no-files-found: error
-    # Pre-release with the whole publish folder as a zip, so it can be downloaded without a GitHub login
-    # (not for stable: those are released by hand)
-    - name: Publish pre-release
-      if: github.event_name == 'push'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        tag="win-$(date -u +%Y%m%d-%H%M)-$(echo $GITHUB_SHA | cut -c1-7)"
-        ls -la software/PC/publish | head -50
-        pwsh -Command "Compress-Archive -Path software/PC/publish/* -DestinationPath UniSolder-windows-$tag.zip"
-        gh release create "$tag" "UniSolder-windows-$tag.zip" --prerelease \
-          --title "Windows app $tag" \
-          --notes "Windows app built from commit $GITHUB_SHA on ${GITHUB_REF_NAME}. Unzip and run UniSolder.exe on Windows x64 (.NET is included)." \
-          --target "$GITHUB_SHA"

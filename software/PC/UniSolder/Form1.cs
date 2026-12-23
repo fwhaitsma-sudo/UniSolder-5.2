@@ -113,6 +113,7 @@ namespace UniSolder
             liveBarText = new Label { Text = "\u2014", AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, Font = Theme.MakeFont(13f), ForeColor = Theme.Text, BackColor = Theme.Bg, Margin = new Padding(0) };
             barRow.Controls.Add(barLabel, 0, 0);
             barRow.Controls.Add(liveBar, 1, 0);
+            liveBarText.ForeColor=Color.FromArgb(103,216,189);
             barRow.Controls.Add(liveBarText, 2, 0);
 
             liveChart = new LiveChart { Dock = DockStyle.Fill, Margin = new Padding(0) };
@@ -126,9 +127,9 @@ namespace UniSolder
             };
             var recButton = new ThemedButton { Strong = true };
             Theme.Style(recButton, "Record", 150);
-            var dashButton = new ThemedButton();
-            Theme.Style(dashButton, "Dashboard", 150);
-            var liveButtons = Theme.Row(pauseButton, recButton, dashButton);
+            var window=WindowButton();
+            
+            var liveButtons = Theme.Row(pauseButton, recButton, window);
             liveButtons.Margin = new Padding(0, 8, 0, 0);
 
             var liveLayout = new TableLayoutPanel();
@@ -142,7 +143,12 @@ namespace UniSolder
             liveLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             liveLayout.Padding = new Padding(16, 8, 16, 8);
             liveLayout.BackColor = Theme.Bg;
-            liveLayout.Controls.Add(liveReadout, 0, 0);
+            liveReadout.ForeColor=Theme.Yellow;
+            liveReadout.BackColor=Theme.Card;
+            targetText.Font=Theme.MakeFont(17f);
+            var values=Theme.Row(liveReadout,targetText);
+            values.BackColor=Theme.Card; values.Padding=new Padding(12);
+            liveLayout.Controls.Add(values,0,0);
             liveLayout.Controls.Add(barRow, 0, 1);
             liveLayout.Controls.Add(liveChart, 0, 2);
             liveLayout.Controls.Add(liveButtons, 0, 3);
@@ -206,7 +212,7 @@ namespace UniSolder
             controlTab = new ControlTab(lUniSolder);
             toolsTab = new ToolsTab();
             recButton.Click += (s, e) => toolsTab.ToggleRecording();
-            dashButton.Click += (s, e) => toolsTab.ShowDashboard();
+            
             toolsTab.RecordingChanged += on => recButton.Text = on ? "Stop rec." : "Record";
 
             moreTab = new MoreTab();
@@ -229,6 +235,7 @@ namespace UniSolder
             nav = new PillNav(new[] { "Live", "Control", "PID", "Tools", "Firmware", "More" });
             nav.PageSelected += ShowPage;
             Controls.Add(nav);
+            Controls.Add(SourceHeader());
             Controls.Add(host);
             Controls.SetChildIndex(host, 0);
             Controls.SetChildIndex(statusStrip1, Controls.Count - 1);
@@ -318,10 +325,11 @@ namespace UniSolder
             {
                 pidTries = 0;
             }
-            if (connected && !wasConnected) ResetLive();
-            if (!connected && wasConnected)
+            RefreshRoute();
+            if (!viewing && connected && !wasConnected) ResetLive();
+            if (!viewing && !connected && wasConnected)
             {
-                liveReadout.Text = "No data";
+                liveReadout.Text = "No data"; targetText.Text="Setpoint  —";
                 liveBar.Value = 0;
                 liveBarText.Text = "\u2014";
                 liveChart.Notice = null;
@@ -334,12 +342,14 @@ namespace UniSolder
         {
             //static event: unsubscribe so the log does not call a disposed form
             SSComm.Log.MessageLogged -= Log_MessageLogged;
+            viewer?.Cancel();
             usb?.Dispose();
             bt?.Dispose();
         }
 
         private void UpdateConnectionStatus()
         {
+            if(viewing){connStatusLabel.Text="Wi-Fi · View only";return;}
             bool viaBt = lUniSolder.Transport == bt;
             string how = viaBt ? " (Bluetooth)" : "";
             if (moreTab != null)
@@ -565,7 +575,11 @@ namespace UniSolder
                 return;
             }
             if (livePending > 0) System.Threading.Interlocked.Decrement(ref livePending);
-            var sample = LiveSample.Parse(e.Data);
+            if(viewing)return;
+            Present(LiveSample.Parse(e.Data));
+        }
+        private void Present(LiveSample sample)
+        {
             if (sample == null) return;
             float power = sample.PowerPct;
             bool noTip = TipAbsent(sample.Temp);
@@ -575,7 +589,7 @@ namespace UniSolder
                 if (noTip) toolsTab.OnNoTip(sample);
                 else toolsTab.OnSample(sample);
             }
-            if (!noTip) pidTools?.OnSample(sample);
+            if (!viewing && !noTip) pidTools?.OnSample(sample);
             if (paused) return;
             if (float.IsNaN(refAdc))
             {
@@ -597,11 +611,10 @@ namespace UniSolder
                 noTip ? nan : 250f + (sample.Ws0 - refWs),
                 sample.HeaterOn ? 100f : 0f
             });
-            if (++liveCount % 5 == 0)
+            if (++liveCount % 3 == 1)
             {
-                liveReadout.Text = noTip
-                    ? string.Format(CultureInfo.InvariantCulture, "Set {0:0}\u00B0C    No tip", sample.Set)
-                    : string.Format(CultureInfo.InvariantCulture, "Set {0:0}\u00B0C    Actual {1:0}\u00B0C", sample.Set, sample.Temp);
+                liveReadout.Text=noTip?"No tip":$"Tip  {sample.Temp:F1} °C";
+                targetText.Text=$"Setpoint  {sample.Set:F0} °C";
                 liveBar.Value = (int)Math.Round(power);
                 liveBarText.Text = string.Format(CultureInfo.InvariantCulture, "{0:0}%", power);
             }

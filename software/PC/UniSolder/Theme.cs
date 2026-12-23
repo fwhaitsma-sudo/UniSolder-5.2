@@ -26,19 +26,19 @@ namespace UniSolder
             catch (Exception) { }
         }
 
-        public static readonly Color Bg = Color.FromArgb(16, 16, 18);
-        public static readonly Color Card = Color.FromArgb(28, 28, 32);
-        public static readonly Color Field = Color.FromArgb(36, 36, 42);
+        public static readonly Color Bg = Color.FromArgb(9, 11, 14);
+        public static readonly Color Card = Color.FromArgb(19, 23, 28);
+        public static readonly Color Field = Color.FromArgb(28, 34, 41);
         public static readonly Color Text = Color.White;
         public static readonly Color Muted = Color.FromArgb(176, 176, 184);
-        public static readonly Color Button = Color.FromArgb(62, 62, 70);
-        public static readonly Color ButtonHover = Color.FromArgb(82, 82, 92);
+        public static readonly Color Button = Color.FromArgb(26, 31, 38);
+        public static readonly Color ButtonHover = Color.FromArgb(43, 52, 62);
         public static readonly Color ButtonOff = Color.FromArgb(34, 34, 40);
         public static readonly Color TextOff = Color.FromArgb(112, 112, 120);
-        public static readonly Color Yellow = Color.FromArgb(255, 193, 7);
+        public static readonly Color Yellow = Color.FromArgb(255, 180, 84);
         public static readonly Color YellowHover = Color.FromArgb(255, 213, 79);
         public static readonly Color YellowOff = Color.FromArgb(104, 88, 30);
-        public static readonly Color Line = Color.FromArgb(80, 80, 90);
+        public static readonly Color Line = Color.FromArgb(48, 55, 66);
 
         public static Font MakeFont(float points, FontStyle style = FontStyle.Regular)
         {
@@ -314,8 +314,8 @@ namespace UniSolder
             }
             else if (Nav)
             {
-                fill = Selected ? Color.FromArgb(72, 72, 82) : (hover ? Theme.Button : Theme.Card);
-                fore = Selected ? Theme.Text : Theme.Muted;
+                fill = Selected ? Color.FromArgb(54, 41, 28) : (hover ? Theme.Button : Theme.Card);
+                fore = Selected ? Theme.Yellow : Theme.Muted;
                 if (Selected) style = FontStyle.Bold;
             }
             else if (yellow)

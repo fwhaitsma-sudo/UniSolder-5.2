@@ -56,7 +56,7 @@ namespace UniSolder
             try
             {
                 writer.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0:0.0},{1:0},{2:0.0},{3:0.0},{4},{5},{6:0.00},{7:0.0},{8:0.0}",
-                    (now - start).TotalSeconds, s.Set, s.Temp, s.PowerPct, s.HeaterOn ? 1 : 0, s.Reached ? 1 : 0, s.Resistance, s.Avg, s.Adc));
+                    (now - start).TotalSeconds, s.Set, s.Temp, s.PowerPct, s.HeaterOn ? 1 : 0, !s.HasReached ? "" : s.Reached ? "1" : "0", s.Resistance, s.Avg, s.Adc));
                 Rows++;
                 if (Rows % 25 == 0) writer.Flush();
             }
