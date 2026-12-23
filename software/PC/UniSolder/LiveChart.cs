@@ -365,6 +365,7 @@ namespace UniSolder
                     run.Clear();
                     using (var pen = new Pen(s.Color, 2f * k) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
+                        if(s==Items[0])pen.DashStyle=DashStyle.Dash;
                         for (int i = start; i < count; i++)
                         {
                             float raw = s.Data[(oldest + i) % Capacity];

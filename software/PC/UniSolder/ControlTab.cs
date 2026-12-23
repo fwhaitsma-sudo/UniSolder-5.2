@@ -134,6 +134,18 @@ namespace UniSolder
             saveButton.Click += Save_Click;
             restoreButton.Click += Restore_Click;
             col.Controls.Add(Theme.Row(saveButton, restoreButton));
+            var auto=new ThemedButton();Theme.Style(auto,"Auto backup",225);
+            var history=new ThemedButton();Theme.Style(history,"Local history",160);
+            void Caption(){auto.Text=AppPrefs.GetString("backup_folder","")==""?"Set up auto backup":"Turn auto backup off";}
+            Caption();
+            auto.Click+=(_,_)=>{
+                var path=AppPrefs.GetString("backup_folder","")==""?Cloud.Pick("Choose a private synced folder for 10 versions per connection"): "";
+                if(path==null)return;
+                AppPrefs.PutString("backup_folder",path);Caption();nextBackup=0;
+                backupNote.Text=path==""?"Auto backup off":"Return to Live to back up · "+path;
+            };
+            history.Click+=(_,_)=>{Directory.CreateDirectory(AppPrefs.Dir);System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppPrefs.Dir){UseShellExecute=true});};
+            col.Controls.Add(Theme.Row(auto,history));col.Controls.Add(backupNote);
 
             infoLabel.AutoSize = true;
             infoLabel.Font = Theme.MakeFont(9f);
@@ -379,6 +391,28 @@ namespace UniSolder
 
         // ---------------------------------------------------------------- settings backup
 
+        private readonly Label backupNote=Theme.Hint("Automatic backup on Live · protocol 10+ · choose a synced folder for cloud storage");
+        private long nextBackup;
+        internal bool BackingUp;
+        internal async void AutoBackup(){
+            string folder=AppPrefs.GetString("backup_folder","");
+            if(BackingUp||folder==""||Environment.TickCount64<nextBackup)return;
+            var transport=comm.Transport;
+            string source=transport is SSComm.BtSerial serial?"BT-"+Path.GetFileName(serial.PortName):"USB";
+            BackingUp=true;
+            try{
+                var snapshot=await System.Threading.Tasks.Task.Run(()=>{
+                    var about=comm.GetAppInfo();
+                    if(about==null||about.Protocol<10)throw new IOException("Full backups need protocol 10");
+                    var data=comm.ReadSettings();var pid=comm.ReadPidSlots();var ramp=ReadRamp(about.Protocol);
+                    if(data==null||pid==null||ramp==null||!transport.Connected||comm.Transport!=transport)throw new IOException("Incomplete read");
+                    return BackupFile.Format(data,about,null,pid,ramp);
+                });
+                await System.Threading.Tasks.Task.Run(()=>Cloud.Save(source,snapshot,folder));
+                backupNote.Text="Backup checked · "+DateTime.Now.ToShortTimeString();
+            }catch(Exception ex){backupNote.Text="Backup retry in 60 s · "+ex.Message;}
+            finally{BackingUp=false;nextBackup=Environment.TickCount64+60000;}
+        }
         private void Save_Click(object sender, EventArgs e)
         {
             var data = comm.ReadSettings();
@@ -412,7 +446,19 @@ namespace UniSolder
             fd.Filter = "Settings file|*.txt|All files|*.*";
             if (fd.ShowDialog(this) != DialogResult.OK) return;
             string text;
-            try { text = File.ReadAllText(fd.FileName, Encoding.UTF8); }
+            try {
+                var history=Cloud.Read(File.ReadAllText(fd.FileName,Encoding.UTF8));
+                text=history[0];
+                if(history.Length>1){
+                    using var dlg=new Form{Text="Backup history · newest first",Width=440,Height=350,BackColor=Theme.Bg};
+                    var list=new ListBox{Dock=DockStyle.Fill,BackColor=Theme.Card,ForeColor=Theme.Text};
+                    foreach(var item in history)list.Items.Add(item.Split('\n').FirstOrDefault(x=>x.StartsWith("saved="))??"Unknown date");
+                    var choose=new Button{Text="Select",Dock=DockStyle.Bottom,Height=44,DialogResult=DialogResult.OK};
+                    dlg.Controls.Add(list);dlg.Controls.Add(choose);list.SelectedIndex=0;
+                    if(dlg.ShowDialog()!=DialogResult.OK||list.SelectedIndex<0)return;
+                    text=history[list.SelectedIndex];
+                }
+            }
             catch (Exception ex)
             {
                 MessageBox.Show(this, "Could not read the file: " + ex.Message, "Restore settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);

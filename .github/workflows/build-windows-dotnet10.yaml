@@ -39,6 +39,18 @@ jobs:
         -p:IncludeNativeLibrariesForSelfExtract=true
         -p:EnableCompressionInSingleFile=true
         -o publish
+    - name: Run Windows UI and data smoke tests
+      timeout-minutes: 2
+      shell: pwsh
+      run: |
+        $env:UNISOLDER_CI_TEST = "1"
+        $p = Start-Process software/PC/publish/UniSolder.exe -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "Smoke tests failed" }
+        if (!(Test-Path smoke.png)) { throw "Missing UI verification" }
+    - uses: actions/upload-artifact@v4
+      with:
+        name: Windows-preview-check
+        path: smoke.png
     # Archive the build
     - name: Archive build
       uses: actions/upload-artifact@v4

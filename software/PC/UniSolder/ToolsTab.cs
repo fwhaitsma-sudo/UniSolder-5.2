@@ -65,10 +65,19 @@ namespace UniSolder
             Theme.Style(recordButton, "Start recording", 220);
             recordButton.Strong = true;
             recordButton.Click += (s, e) => ToggleRecording();
-            var dashButton = new ThemedButton();
-            Theme.Style(dashButton, "Dashboard (full screen)", 260);
-            dashButton.Click += (s, e) => ShowDashboard();
-            col.Controls.Add(Theme.Row(recordButton, dashButton));
+            var storage=new ThemedButton();
+            Theme.Style(storage,"Session storage",230);
+            void StorageLabel(){storage.Text=AppPrefs.GetString("session_folder","") switch{""=>"Sessions · local only","?"=>"Choose file on stop",_=>"Sessions · synced folder"};}
+            StorageLabel();
+            storage.Click+=(_,_)=>{
+                var menu=new ContextMenuStrip();
+                void Set(string folder){if(folder!=null)AppPrefs.PutString("session_folder",folder);StorageLabel();}
+                menu.Items.Add("Local only",null,(_,_)=>Set(""));
+                menu.Items.Add("Choose file on stop",null,(_,_)=>Set("?"));
+                menu.Items.Add("Choose synced folder…",null,(_,_)=>Set(Cloud.Pick("Choose a local or synced folder for CSV copies")));
+                menu.Closed+=(_,_)=>menu.Dispose();menu.Show(storage,0,storage.Height);
+            };
+            col.Controls.Add(Theme.Row(recordButton,storage));
 
             // sessions
             col.Controls.Add(Theme.Heading("Sessions"));
@@ -146,6 +155,7 @@ namespace UniSolder
             if (recorder.Recording)
             {
                 recorder.Stop();
+                if(recorder.Rows>0)_=Cloud.CopySession(recorder.FilePath);
                 RefreshSessions();
             }
             else if (!recorder.Start())

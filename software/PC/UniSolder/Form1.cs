@@ -266,7 +266,7 @@ namespace UniSolder
 
         private void ConnectionTimer_Tick(object sender, EventArgs e)
         {
-            if (!btBusy)
+            if (!btBusy && !controlTab.BackingUp)
             {
                 var t = lUniSolder.Transport;
                 if (!t.Connected)
@@ -336,6 +336,8 @@ namespace UniSolder
             }
             if (wasConnected && !connected) { toolsTab?.OnDisconnected(); settingsTab?.OnDisconnected(); pidTools?.OnDisconnected(); rampTab?.OnDisconnected(); }
             wasConnected = connected;
+            if(connected&&!viewing&&pages[0].Visible&&Enabled&&ContainsFocus&&!toolsTab.Recording)controlTab.AutoBackup();
+            nav.Enabled=!viewing&&!controlTab.BackingUp;
         }
 
         private void Form1_Disposed(object sender, EventArgs e)

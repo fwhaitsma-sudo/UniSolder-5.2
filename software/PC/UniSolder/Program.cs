@@ -28,6 +28,11 @@ namespace UniSolder
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if(Environment.GetEnvironmentVariable("UNISOLDER_CI_TEST")=="1"){
+                try { using var preview=new Form1(); preview.Smoke(); }
+                catch(Exception err){Console.Error.WriteLine(err.ToString());Environment.Exit(1);}
+                return;
+            }
             Application.Run(new Form1());
 
             SSComm.Log.Info("===== UniSolder closed");

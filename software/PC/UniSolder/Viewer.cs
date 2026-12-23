@@ -64,6 +64,7 @@ partial class Form1 {
         liveReadout.Text="No data";targetText.Text="Setpoint  —";liveBar.Value=0;liveBarText.Text="—";liveChart.Notice=message;
     }
     private void Switch(bool wifi){
+        if(controlTab.BackingUp){MessageBox.Show("Backup in progress. Try again shortly.");return;}
         if(wifi && !AppPrefs.GetBool("viewerReady",false)){BridgeDialog();return;}
         if(wifi==viewing)return;
         if(toolsTab.Recording){MessageBox.Show("Stop recording before switching sources.");return;}
