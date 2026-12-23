@@ -42,7 +42,7 @@ partial class Form1 {
     private Control SourceHeader(){
         Text="UniSolder 1.22";MinimumSize=new Size(880,650);
         var head=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,Padding=new Padding(12,5,8,5),BackColor=Theme.Bg};
-        var brand=Theme.Heading("UniSolder");brand.ForeColor=Theme.Yellow;
+        var brand=Theme.Heading("UniSolder");brand.Margin=new Padding(0,11,18,0);brand.ForeColor=Theme.Yellow;
         head.Controls.Add(new PictureBox{Image=Icon.ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom,Width=40,Height=40,Margin=new Padding(0,5,6,0)});
         head.Controls.Add(brand);
         var config=new ThemedButton();
@@ -85,7 +85,7 @@ partial class Form1 {
             Duty=j.GetProperty("duty").GetSingle()*5.12f, Adc=d[0].GetSingle()/2,Avg=d[1].GetSingle()/2,
             Resistance=unchecked((short)d[2].GetInt32())/10f,PidInput=d[3].GetSingle()/2,HeaterOn=d[4].GetInt32()!=0,Ws0=d[5].GetSingle()-2048,HasReached=false,Reached=false};
     }
-    private async Task MonitorBridge(string ip,string secret,CancellationToken stop){
+    private async Task MonitorBridge(string ip,string secret,CancellationToken stop,int tlsPort=8443){
         void Post(Action action){if(!stop.IsCancellationRequested&&!IsDisposed&&IsHandleCreated)
             BeginInvoke(new Action(()=>{if(!stop.IsCancellationRequested)action();}));}
         int retry=0;
@@ -94,12 +94,12 @@ partial class Form1 {
                 using var tcp=new TcpClient{NoDelay=true,ReceiveTimeout=4500,SendTimeout=4000};
                 using var cancel=stop.Register(tcp.Dispose);
                 using var timeout=new System.Threading.Timer(_=>tcp.Dispose(),null,12000,Timeout.Infinite);
-                await tcp.ConnectAsync(IPAddress.Parse(ip),8443,stop);
+                await tcp.ConnectAsync(IPAddress.Parse(ip),tlsPort,stop);
                 var tls=new TlsClientProtocol(tcp.GetStream());
                 byte[] key=ProtectedData.Unprotect(Convert.FromBase64String(secret),null,DataProtectionScope.CurrentUser);
                 try{tls.Connect(new ViewerTls(key));}finally{CryptographicOperations.ZeroMemory(key);}
                 var stream=tls.Stream;
-                byte[] buffer=new byte[1024],heartbeat=new byte[2];long beat=0,seq=-1;
+                byte[] buffer=new byte[1024],heartbeat=new byte[2];long beat=Environment.TickCount64-2000,seq=-1,lastFresh=Environment.TickCount64;
                 while(!stop.IsCancellationRequested){
                     timeout.Change(5500,Timeout.Infinite);
                     int n=0,c;
@@ -107,7 +107,11 @@ partial class Form1 {
                     if(Environment.TickCount64-beat>=1200){stream.Write(heartbeat,0,2);stream.Flush();beat=Environment.TickCount64;}
                     using var json=JsonDocument.Parse(buffer.AsMemory(0,n));var j=json.RootElement;
                     var sample=Decode(j);long id=j.GetProperty("seq").GetInt64();
-                    if(sample!=null&&id==seq)continue;
+                    if(sample!=null&&id==seq){
+                        if(Environment.TickCount64-lastFresh>4500)throw new IOException("Stale stream");
+                        continue;
+                    }
+                    lastFresh=Environment.TickCount64;
                     seq=id;retry=0;int db=j.GetProperty("rssi").GetInt32();long stamp=Environment.TickCount64;
                     Post(()=>{if(Environment.TickCount64-stamp>1500)return;route.Text="View only · "+db+" dBm";
                         if(sample==null)Blank("Waiting for station");else Present(sample);});
@@ -115,6 +119,18 @@ partial class Form1 {
             }catch(Exception ex){
                 if(stop.IsCancellationRequested)return;
                 string error=ex.GetType().Name;
+                if(tlsPort==8443 && retry%3==1 && bt.Connected && !stop.IsCancellationRequested){
+                    try{
+                        var status=bt.Bridge("WIFI:STATUS")[0];
+                        if(status[3]==3){
+                            string found=new IPAddress(status[4..8]).ToString();
+                            if(found!=ip){
+                                ip=found;
+                                Post(()=>AppPrefs.PutString("viewerIp",found));
+                            }
+                        }
+                    }catch(Exception){}
+                }
                 Post(()=>{route.Text="Reconnecting…";Blank(error+" · retrying");});
                 await Task.Delay(Math.Min(8000,750*(1<<Math.Min(retry++,4))),stop);
             }

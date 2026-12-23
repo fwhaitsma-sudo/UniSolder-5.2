@@ -276,6 +276,7 @@ namespace UniSolder
             drawPending = false;
             var g = e.Graphics;
             g.Clear(BackColor);
+            using(var border=new Pen(Theme.Line))g.DrawRectangle(border,0,0,Width-1,Height-1);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             float k = Math.Max(1f, DeviceDpi / 96f);
@@ -313,8 +314,8 @@ namespace UniSolder
                 int oldest = (head - count + Capacity) % Capacity;
                 if (showOhm) UpdateOhmAxis(oldest);
                 float left = 36f * k;
-                float right = Width - (ohm.Visible ? 44f : 6f) * k;
-                float top = 6f * k;
+                float right = Width - (ohm.Visible ? 52f : 22f) * k;
+                float top = 14f * k;
                 float bottom = legendTop - 23f * k;
                 float w2 = right - left, h = bottom - top;
                 if (w2 <= 10f || h <= 10f) return;
@@ -446,7 +447,7 @@ namespace UniSolder
             int y = (Height - h) / 2;
             using (var track = new SolidBrush(Color.FromArgb(96, 96, 96)))
                 g.FillRectangle(track, 0, y, Width, h);
-            using (var fill = new SolidBrush(Theme.Yellow))
+            using (var fill = new SolidBrush(Color.FromArgb(103,216,189)))
                 g.FillRectangle(fill, 0, y, Width * value / 100, h);
         }
     }

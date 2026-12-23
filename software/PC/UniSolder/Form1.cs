@@ -147,7 +147,7 @@ namespace UniSolder
             liveReadout.BackColor=Theme.Card;
             targetText.Font=Theme.MakeFont(17f);
             var values=Theme.Row(liveReadout,targetText);
-            values.BackColor=Theme.Card; values.Padding=new Padding(12);
+            values.Dock=DockStyle.Fill; values.BackColor=Theme.Card; values.Padding=new Padding(12);
             liveLayout.Controls.Add(values,0,0);
             liveLayout.Controls.Add(barRow, 0, 1);
             liveLayout.Controls.Add(liveChart, 0, 2);
@@ -336,12 +336,14 @@ namespace UniSolder
             }
             if (wasConnected && !connected) { toolsTab?.OnDisconnected(); settingsTab?.OnDisconnected(); pidTools?.OnDisconnected(); rampTab?.OnDisconnected(); }
             wasConnected = connected;
-            if(connected&&!viewing&&pages[0].Visible&&Enabled&&ContainsFocus&&!toolsTab.Recording)controlTab.AutoBackup();
+            if(connected&&!viewing&&pages[0].Visible&&Enabled&&!toolsTab.Recording&&OwnedForms.Length==0)controlTab.AutoBackup();
             nav.Enabled=!viewing&&!controlTab.BackingUp;
         }
 
         private void Form1_Disposed(object sender, EventArgs e)
         {
+            Disposed -= Form1_Disposed;
+            ConnectionTimer?.Dispose();
             //static event: unsubscribe so the log does not call a disposed form
             SSComm.Log.MessageLogged -= Log_MessageLogged;
             viewer?.Cancel();
